@@ -41,6 +41,10 @@ if (NODE_ENV !== 'test') {
 
 const app = express();
 
+if (NODE_ENV === 'production') {
+  app.set('trust proxy', 1);
+}
+
 // Security Headers
 app.use(
   helmet({
