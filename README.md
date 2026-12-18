@@ -1,326 +1,89 @@
-# Medi-Connect - Healthcare Management Platform
+# MediConnect — Telemedicine, Pharmacy & Clinic Management Platform
 
-A comprehensive healthcare management system built with React, TypeScript, Node.js, and MongoDB. This platform enables patients to book appointments, manage medical records, purchase medicines, and interact with healthcare providers seamlessly.
-
-## 🚀 Features
-
-### 👤 Patient Portal
-
-#### 📅 **Intelligent Appointment Management**
-- **Seamless Booking System** - Browse doctors by specialization, view availability, and book appointments with real-time slot validation
-- **Secure Payment Integration** - Multiple payment methods (UPI, Card, Net Banking) with instant confirmation and transaction tracking
-- **Appointment Flexibility** - Reschedule or cancel appointments with automated notifications to all parties
-- **Video Consultation Ready** - Join video calls directly from the dashboard 15 minutes before scheduled time
-- **Smart Reminders** - Automated email and in-app notifications for upcoming appointments
-
-#### 📋 **Comprehensive Medical Records**
-- **Complete Treatment History** - Access all past consultations, diagnoses, and treatment plans in one centralized location
-- **Prescription Archive** - Digital storage of all prescriptions with detailed medication information, dosages, and instructions
-- **Treatment Analytics** - Visual summaries of medical history, common diagnoses, and prescribed medications over time
-- **Doctor Network** - Track all healthcare providers you've consulted with
-- **Export Capabilities** - Download medical records and prescriptions in various formats for personal records
-
-#### 💊 **Advanced Medicine Marketplace**
-- **Curated Pharmacy Catalog** - Browse medicines by category with detailed descriptions, pricing, and stock availability
-- **Smart Search & Filters** - Find medicines quickly using advanced search with category, price range, and availability filters
-- **Shopping Cart & Checkout** - Secure cart management with real-time inventory updates and streamlined checkout process
-- **Order Tracking** - Track order status from placement to delivery with detailed shipping information
-- **Prescription Validation** - Automatic verification for prescription-required medications
-
-#### 🤖 **AI-Powered Prescription Scanner**
-- **OCR Technology** - Upload prescription images and automatically extract medicine names using advanced OCR
-- **Intelligent Medicine Matching** - AI-powered matching of extracted medicine names with available inventory
-- **Smart Recommendations** - Get personalized medicine recommendations based on prescription analysis
-- **One-Click Purchase** - Add matched medicines directly to cart from scan results
-- **Accuracy Validation** - Review and verify extracted information before purchase
-
-#### 👤 **Personal Health Profile**
-- **Comprehensive Profile Management** - Update personal information, medical history, allergies, and emergency contacts
-- **Health Metrics Tracking** - Record and monitor vital signs, blood type, and other health indicators
-- **Privacy Controls** - Granular control over profile visibility and data sharing preferences
-- **Document Management** - Upload and store important health documents securely
+MediConnect is a full-stack healthcare platform built with React, TypeScript, Tailwind CSS, Express 5 (Node.js ESM), and MongoDB 7.x, with optional integrations for Razorpay payments, Tesseract OCR, RabbitMQ background workers, Redis caching, and Elasticsearch search.
 
 ---
 
-### 👨‍⚕️ Doctor Dashboard
+## Key Capabilities
 
-#### 📊 **Advanced Analytics & Insights**
-- **Real-Time Dashboard** - Comprehensive overview of today's patients, weekly appointments, and monthly earnings
-- **Performance Metrics** - Track patient satisfaction, appointment completion rates, and revenue trends
-- **Visual Analytics** - Interactive charts and graphs for weekly patient flow and monthly revenue analysis
-- **Earnings Reports** - Detailed financial reports with period-based filtering (weekly, monthly, yearly)
-- **Patient Statistics** - Monitor patient demographics, visit frequency, and treatment outcomes
-
-#### 🗓️ **Efficient Schedule Management**
-- **Today's Appointments** - View all scheduled appointments with complete patient information and appointment details
-- **Patient Quick Access** - Instant access to patient medical history, previous prescriptions, and treatment records
-- **Appointment Status Control** - Update appointment status (scheduled, completed, cancelled) with automated notifications
-- **Schedule Optimization** - View weekly and monthly schedules with conflict detection and availability management
-- **Video Consultation Integration** - Launch video calls directly from appointment cards
-
-#### 👥 **Comprehensive Patient Management**
-- **Patient Registry** - Add new patients manually or access existing patient records from appointments
-- **Medical History Access** - View complete patient medical history, allergies, and previous treatments
-- **Patient Search & Filter** - Advanced search functionality to quickly find patients by name, email, or mobile
-- **Quick Patient Lookup** - Fast access to patient information during consultations
-- **Patient Communication** - Send notifications and updates directly to patients
-
-#### 💉 **Digital Prescription System**
-- **Prescription Creation** - Create detailed prescriptions with multiple medications, dosages, frequencies, and durations
-- **Medical Record Generation** - Automatically generate comprehensive medical records from consultations
-- **Treatment Documentation** - Record diagnoses, symptoms, vital signs, and follow-up instructions
-- **Prescription History** - Access all previously created prescriptions with search and filter capabilities
-- **Template Management** - Save and reuse common prescription templates for efficiency
-
-#### 📈 **Business Intelligence**
-- **Revenue Tracking** - Monitor earnings from consultations with detailed breakdowns and trends
-- **Patient Analytics** - Analyze patient demographics, visit patterns, and treatment outcomes
-- **Performance Benchmarking** - Compare performance metrics against system averages
-- **Export Reports** - Generate and export detailed reports for accounting and analysis
+- **Role-Based Portals (`patient`, `doctor`, `admin`, `delivery`):**
+  - **Patients:** Register, manage profiles, upload/review OCR-parsed prescriptions, browse verified doctors and real-time available slots, book/reschedule/cancel appointments, order OTC and prescription medicines, track orders, and view medical records & notifications.
+  - **Doctors:** Register (pending admin approval), manage appointments & schedules, confirm/complete appointments, review patient records (scoped to authorized consultations), issue prescriptions, and manage notifications.
+  - **Admins:** Review/approve/reject doctor applications, manage user statuses (with JWT `tokenVersion` revocation), inspect pharmacy inventory & orders, and configure appointment fee / system settings.
+  - **Delivery / Admin:** Mark shipped orders as delivered (`PUT /api/orders/:id/delivered`).
+- **Security & Data Integrity Controls:**
+  - HS256 JWT authentication with mandatory strong `JWT_SECRET` in production, `issuer`/`audience` checks, account status enforcement, and `tokenVersion` invalidation on logout, password reset, password change, and deactivation.
+  - Admin accounts cannot be registered via public signup; public signup only accepts `patient` and `doctor` roles.
+  - Password reset uses CSPRNG (`crypto.randomBytes(32)`), stores only SHA-256 hashes, enforces 15-minute expiry and single-use consumption, and delivers reset emails via `nodemailer`.
+  - Zod request validation across auth, appointments, payments, prescriptions, and orders, plus category-specific rate limits and CORS allowlists.
+- **Payment & Transaction Integrity:**
+  - Authoritative server-side order pricing from MongoDB records (`doctors` fees and `medicines` prices).
+  - Razorpay order creation, HMAC-SHA256 `crypto.timingSafeEqual` signature verification, webhook signature verification with event deduplication, and refund initiation.
+  - Explicit development-only simulated payment adapter (`ENABLE_MOCK_PAYMENTS=true` & `NODE_ENV !== 'production'`), disabled and rejected with HTTP `403` in production.
+- **Appointment, Prescription & Inventory Safety:**
+  - Canonical 24-hour slot normalization, timezone-safe past-slot rejection, and a partial unique MongoDB index (`doctor_appointment_slot_unique`) preventing concurrent double booking.
+  - Server-side prescription enforcement blocking controlled medicine checkout when prescriptions are missing, expired, unverified, owned by another patient, or missing matching medications/strengths.
+  - Magic-byte file validation and private storage (`storage/uploads/prescriptions`) for uploaded prescriptions (not exposed via public static directories).
+  - Atomic stock updates using MongoDB transactions on replica sets with compensating rollback fallback on standalone MongoDB, plus `Idempotency-Key` checkout deduplication and stock restoration on order cancellation.
 
 ---
 
-#### 🔐 Admin Control Panel
+## Tech Stack
 
-#### 👥 **Advanced User Management**
-- **Unified User Directory** - Comprehensive view of all users (patients, doctors, admins) with advanced filtering
-- **User Profile Management** - Edit user information, update roles, and manage account status
-- **Bulk Operations** - Perform actions on multiple users simultaneously
-- **User Search & Analytics** - Search users by name, email, role, or status with real-time filtering
-- **Account Lifecycle Management** - Create, update, activate, deactivate, or delete user accounts
+- **Frontend:** React 18, TypeScript, Vite 7, Tailwind CSS, Lucide Icons, Recharts
+- **Backend:** Node.js (ESM), Express 5, MongoDB Node Driver 7.x, Zod, Helmet, Express Rate Limit, BcryptJS, JSONWebToken
+- **Optional Infrastructure:** Razorpay REST API, Tesseract.js (OCR), Nodemailer (SMTP), RabbitMQ (`amqplib`), Redis (`redis`), Elasticsearch (`@elastic/elasticsearch`)
+- **Testing:** Vitest 5, Supertest, `@vitest/coverage-v8`
 
-#### ✅ **Doctor Verification System**
-- **Approval Workflow** - Review and approve/reject doctor registrations with detailed verification process
-- **Pending Doctors Queue** - View all doctors awaiting approval with their credentials and information
-- **Status Management** - Update doctor status (active, pending, rejected) with automated notifications
-- **Verification History** - Track all approval/rejection actions with timestamps and admin notes
-- **Bulk Approval** - Approve multiple doctors at once for efficient processing
+---
 
-#### 📊 **System-Wide Analytics**
-- **Real-Time Dashboard** - Monitor system health, user activity, and platform performance metrics
-- **User Statistics** - Track total users, active users, and user growth trends by role
-- **Appointment Analytics** - View appointment statistics including total, completed, pending, and cancelled appointments
-- **Revenue Analytics** - Monitor total revenue, revenue trends, and payment method distribution
-- **Inventory Management** - Track pharmacy inventory with stock levels, low stock alerts, and inventory statistics
-- **Department Distribution** - Visual representation of user distribution across different roles and departments
+## Quick Start
 
-#### 🎯 **Platform Oversight**
-- **Appointment Monitoring** - View all appointments across the platform with filtering by status, date, doctor, or patient
-- **Payment Tracking** - Monitor all payment transactions with status, method, and transaction details
-- **System Health Monitoring** - Track system uptime, active sessions, and storage usage
-- **Activity Logs** - Comprehensive audit trail of all system activities and user actions
-- **Report Generation** - Generate detailed system reports for analysis and compliance
-
-#### 🔒 **Security & Compliance**
-- **Access Control** - Role-based access control ensuring users only access authorized features
-- **Audit Trails** - Complete logging of all administrative actions for security and compliance
-- **Data Management** - Secure handling of sensitive medical and personal information
-- **System Configuration** - Manage system settings, configurations, and feature toggles
-
-## 📋 Prerequisites
-
-- Node.js (v18 or higher)
-- MongoDB (local or Atlas)
-- npm or yarn
-
-## 🛠️ Installation
-
-1. **Clone the repository**
-   ```bash
-   git clone <repository-url>
-   cd medi-connect
-   ```
-
-2. **Install dependencies**
+1. **Install dependencies:**
    ```bash
    npm install
    ```
 
-3. **Set up environment variables**
-   Create a `.env` file in the root directory:
-   ```env
-   # MongoDB
-   # Or for MongoDB Atlas:
-   
-   # JWT Secret
-   JWT_SECRET=your-secret-key-change-in-production
-   
-   # Server
-   PORT=3001
-   NODE_ENV=development
-   
-   # Client URL
-   CLIENT_URL=http://localhost:5173
-   
-   # Optional: RabbitMQ (for notifications)
-   RABBITMQ_URL=amqp://localhost:5672
-   
-   # Optional: Redis (for caching)
-   REDIS_URL=redis://localhost:6379
-   ```
+2. **Configure environment:**
+   Copy `.env.example` to `.env.local` (or `.env`) and fill in your values.
+   Required in development:
+   - `MONGODB_URI`, `MONGODB_DB_NAME`
+   - `VITE_API_URL=http://localhost:3001/api`
+   Additional mandatory variables in `NODE_ENV=production`:
+   - `JWT_SECRET` (minimum 32 random characters; startup fails fast otherwise)
+   - `ALLOWED_ORIGINS` (explicit comma-separated origins; wildcards rejected)
+   - `ENABLE_MOCK_PAYMENTS=false` (must not be `true` in production)
 
-4. **Set up MongoDB**
-   - See [docs/MONGODB_SETUP.md](./docs/MONGODB_SETUP.md) for detailed instructions
-   - Choose either local MongoDB or MongoDB Atlas (cloud)
+3. **Run services locally:**
+   - Start backend API (`http://localhost:3001`): `npm run dev:server`
+   - Start frontend (`http://localhost:5173`): `npm run dev:frontend`
+   - Start email/background worker: `npm run worker`
+   - Start all concurrently: `npm run dev:all`
 
-5. **Seed initial data (optional)**
-   ```bash
-   # Seed doctors
-   node server/scripts/seedDoctors.js
-   
-   # Seed medicines
-   node server/scripts/seedMedicines.js
-   ```
-   See [docs/SEED_DATA_INSTRUCTIONS.md](./docs/SEED_DATA_INSTRUCTIONS.md) for more details.
-
-## 🏃 Running the Application
-
-### Development Mode
-
-Run both frontend and backend concurrently:
-```bash
-npm run dev:all
-```
-
-Or run them separately:
-
-**Backend Server:**
-```bash
-npm run server
-```
-
-**Frontend Development Server:**
-```bash
-npm run dev
-```
-
-**Email Worker (optional):**
-```bash
-npm run worker
-```
-
-### Production Build
-
-```bash
-# Build frontend
-npm run build
-
-# Start production server
-npm run server
-```
-
-## 📁 Project Structure
-
-```
-medi-connect/
-├── components/          # React components
-│   ├── pages/         # Page components (Landing, Login, Dashboards)
-│   ├── patient/       # Patient-specific components
-│   ├── ui/            # Reusable UI components (shadcn/ui)
-│   └── ui-kit/        # Custom medical-themed components
-├── server/            # Backend server
-│   ├── config/        # Database and service configurations
-│   ├── controllers/   # Route controllers
-│   ├── models/        # Data models
-│   ├── routes/        # API routes
-│   ├── services/      # Business logic services
-│   ├── middleware/    # Express middleware
-│   ├── workers/       # Background workers
-│   └── scripts/       # Utility scripts (seed data, etc.)
-├── src/               # Source files
-│   └── services/      # Frontend API services
-├── utils/             # Utility functions
-├── types/             # TypeScript type definitions
-├── styles/            # Global styles
-├── public/            # Static assets
-└── docs/              # Documentation
-```
-
-## 🔐 Default Credentials
-
-After seeding data, you can use these credentials:
-
-**Doctors:**
-- Email: `priya.sharma@mediconnect.com` (Cardiology)
-- Password: `password123`
-
-**Note:** All seeded doctors use the same password: `password123`
-
-## 📚 Documentation
-
-- [MongoDB Setup Guide](./docs/MONGODB_SETUP.md)
-- [Seed Data Instructions](./docs/SEED_DATA_INSTRUCTIONS.md)
-- [Attributions](./docs/Attributions.md)
-
-## 🛡️ Security Features
-
-- JWT-based authentication
-- Password hashing with bcrypt
-- Role-based access control (RBAC)
-- Input validation and sanitization
-- CORS protection
-- Rate limiting
-
-## 🧪 Tech Stack
-
-**Frontend:**
-- React 18
-- TypeScript
-- Vite
-- Tailwind CSS
-- shadcn/ui components
-- Recharts (for analytics)
-
-**Backend:**
-- Node.js
-- Express.js
-- MongoDB
-- JWT authentication
-- RabbitMQ (optional, for notifications)
-- Redis (optional, for caching)
-
-## 📝 API Endpoints
-
-### Authentication
-- `POST /api/auth/signup` - User registration
-- `POST /api/auth/login` - User login
-
-### Patient
-- `GET /api/patient/doctors` - Get available doctors
-- `POST /api/patient/appointments` - Book appointment
-- `GET /api/patient/appointments` - Get patient appointments
-- `GET /api/patient/medical-records` - Get medical records
-
-### Doctor
-- `GET /api/doctor/dashboard-stats` - Get dashboard statistics
-- `GET /api/doctor/today-appointments` - Get today's appointments
-- `POST /api/doctor/create-prescription` - Create prescription
-
-### Admin
-- `GET /api/admin/users` - Get all users
-- `POST /api/admin/doctors/:id/approve` - Approve doctor
-- `GET /api/admin/analytics` - Get system analytics
-
-## 🤝 Contributing
-
-1. Fork the repository
-2. Create a feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit your changes (`git commit -m 'Add some amazing feature'`)
-4. Push to the branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
-
-## 📄 License
-
-This project is licensed under the MIT License.
-
-## 🆘 Support
-
-For issues and questions:
-- Check the [documentation](./docs/)
-- Open an issue on GitHub
-- Contact the development team
+4. **Verify health & tests:**
+   - Health endpoint: `GET http://localhost:3001/health`
+   - Syntax check: `npm run lint:syntax`
+   - Automated test suite: `npm test`
+   - Coverage report: `npm run test:coverage`
+   - Production build: `npm run build`
 
 ---
 
-**Built with ❤️ for better healthcare management**
+## Known Limitations & External Requirements
 
+- **Razorpay Credentials:** Live online payments and gateway refunds require `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, and `RAZORPAY_WEBHOOK_SECRET`. Simulated mock payments (`ENABLE_MOCK_PAYMENTS=true`) are strictly restricted to non-production development/testing and are marked `isSimulated: true`.
+- **MongoDB Replica Set:** Full multi-document ACID snapshot transactions require a MongoDB replica set; standalone local instances automatically fall back to compensating stock rollback.
+- **Optional Services:** RabbitMQ (`RABBITMQ_URL`), Redis (`REDIS_URL`), Elasticsearch (`ELASTICSEARCH_NODE`), and SMTP (`EMAIL_USER`, `EMAIL_PASS`) enhance async delivery, caching, search, and email notifications. When absent locally, core HTTP flows degrade gracefully without crashing, while async queue/email processing stays limited to local fallbacks.
+- **OCR Human Verification:** Tesseract OCR extractions stay in `pending_verification` status and require explicit verification (`doctor` or `admin`) before unlocking prescription-required marketplace purchases.
+
+---
+
+## Documentation
+
+- [Engineering Audit](docs/ENGINEERING_AUDIT.md) — Root-cause findings (`AUD-001` to `AUD-013`) and endpoint-to-DB map
+- [Remediation Report](docs/REMEDIATION_REPORT.md) — Fix status, modified files, test results, build & health verification
+- [Security Architecture](docs/SECURITY.md) — Auth, JWT, password reset, RBAC, uploads, CORS & rate limiting
+- [Payment Integration](docs/PAYMENT_INTEGRATION.md) — Razorpay flows, webhook verification, refunds, dev-only mock adapter
+- [API Reference](docs/API_REFERENCE.md) — Endpoints, roles, request/response contracts
+- [Development Setup](docs/DEVELOPMENT_SETUP.md) — Local environment, database indexes, replica set & optional services
+- [Testing Guide](docs/TESTING.md) — Automated suites, isolation, coverage commands

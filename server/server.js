@@ -2,10 +2,12 @@ import express from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
-import dotenv from 'dotenv';
 import morgan from 'morgan';
+import fs from 'fs';
 import path from 'path';
-import { fileURLToPath } from 'url';
+
+// Centralized Environment Configuration (loads .env.local + .env)
+import { ENV } from './config/env.js';
 
 // Routes
 import authRoutes from './routes/authRoutes.js';
@@ -21,89 +23,111 @@ import uploadRoutes from './routes/uploadRoutes.js';
 import paymentRoutes from './routes/paymentRoutes.js';
 
 // Config & Services
-import { connectRabbitMQ } from './config/rabbitmq.js';
-import { connectMongoDB } from './config/mongodb.js';
+import { connectRabbitMQ, getChannel, closeRabbitMQ } from './config/rabbitmq.js';
+import { connectMongoDB, closeMongoDB, getDB, isMongoConnected } from './config/mongodb.js';
+import redisClient, { connectRedis } from './config/redis.js';
 import { connectElasticSearch } from './services/searchService.js';
-import { startNotificationWorker } from './workers/notificationWorker.js';
-// import { startOCRWorker } from './workers/ocrWorker.js'; // Will be started via fork or directly if in same process
-import { startReminderScheduler } from './services/appointmentReminderService.js';
+import { startNotificationWorker, stopNotificationWorker } from './workers/notificationWorker.js';
+import { startReminderScheduler, stopReminderScheduler } from './services/appointmentReminderService.js';
 import { errorHandler, notFoundHandler } from './middleware/errorHandler.js';
 
-// Initialize environment variables
-dotenv.config();
+const config = ENV.getConfig();
+const NODE_ENV = config.nodeEnv;
+
+// Validate mandatory secrets and production configuration at startup
+if (NODE_ENV !== 'test') {
+  ENV.validateEnv();
+}
 
 const app = express();
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const PORT = process.env.PORT || 3001;
-const NODE_ENV = process.env.NODE_ENV || 'development';
 
-// Security middleware
-app.use(helmet());
+// Security Headers
+app.use(
+  helmet({
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
+  })
+);
 
-// CORS
-app.use(cors({
-  origin: process.env.CLIENT_URL || '*',
-  methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
-  credentials: true,
-}));
+// Explicit CORS origin enforcement (never wildcard '*' with credentials)
+const allowedOrigins = ENV.getAllowedOrigins();
+app.use(
+  cors({
+    origin(origin, callback) {
+      // Allow same-origin / server-to-server requests with no Origin header
+      if (!origin) return callback(null, true);
+      if (allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+      return callback(new Error(`Origin ${origin} not allowed by CORS`));
+    },
+    methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH', 'OPTIONS'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'Idempotency-Key'],
+    credentials: true,
+  })
+);
 
-// Logs
+// HTTP Request Logging (skip verbose request bodies)
 if (NODE_ENV === 'development') {
   app.use(morgan('dev'));
-} else {
+} else if (NODE_ENV !== 'test') {
   app.use(
     morgan('combined', {
-      skip: (req, res) => res.statusCode < 400,
+      skip: (_req, res) => res.statusCode < 400,
     })
   );
 }
 
-// Rate Limiting
+// General API Rate Limiting
 app.use(
   '/api/',
   rateLimit({
     windowMs: 15 * 60 * 1000,
-    max: 2000, // Increased to 2000 to prevent blocking during dev/demo
-    message: 'Too many requests. Try again later.',
+    max: NODE_ENV === 'test' ? 5000 : 1000,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { success: false, message: 'Too many requests. Please try again later.' },
   })
-  // Skip rate limit for local dev if needed, or increase for search
 );
 
-// Body parsing
-app.use(express.json({ limit: '10mb' })); // Increased for image uploads
+// Body parsing with rawBody capture for Razorpay webhook HMAC verification
+app.use(
+  express.json({
+    limit: '10mb',
+    verify: (req, _res, buf) => {
+      req.rawBody = buf;
+    },
+  })
+);
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
-// Health check
-app.get('/health', async (req, res) => {
+// Health & Readiness Endpoint (never exposes secrets or internal infrastructure URIs)
+app.get('/health', async (_req, res) => {
   try {
-    const mongoResult = await connectMongoDB();
-    let rabbitmqStatus = 'disconnected';
-
-    try {
-      const { getChannel } = await import('./config/rabbitmq.js');
-      const channel = getChannel();
-      if (channel) {
-        rabbitmqStatus = 'connected';
-      }
-    } catch (err) {
-      console.warn('⚠️ RabbitMQ not available:', err.message);
+    let mongoStatus = 'disconnected';
+    if (isMongoConnected()) {
+      await getDB().command({ ping: 1 });
+      mongoStatus = 'connected';
     }
 
-    res.status(200).json({
-      status: 'ok',
+    const rabbitmqStatus = getChannel() ? 'connected' : 'disconnected';
+    const redisStatus = redisClient?.isOpen ? 'connected' : 'disconnected';
+
+    const statusCode = mongoStatus === 'connected' ? 200 : 503;
+    res.status(statusCode).json({
+      status: mongoStatus === 'connected' ? 'ok' : 'degraded',
       environment: NODE_ENV,
       timestamp: new Date().toISOString(),
       services: {
-        mongodb: mongoResult.success ? 'connected' : 'disconnected',
+        mongodb: mongoStatus,
         rabbitmq: rabbitmqStatus,
+        redis: redisStatus,
       },
     });
-  } catch (error) {
+  } catch {
     res.status(503).json({
       status: 'error',
-      message: error.message,
       environment: NODE_ENV,
+      timestamp: new Date().toISOString(),
     });
   }
 });
@@ -113,95 +137,107 @@ app.use('/api/auth', authRoutes);
 app.use('/api/admin', adminRoutes);
 app.use('/api/doctor', doctorRoutes);
 app.use('/api/patient', patientRoutes);
-console.log('✅ Patient routes registered at /api/patient');
 app.use('/api/marketplace', marketplaceRoutes);
 app.use('/api/search', searchRoutes);
 app.use('/api/images', imageRoutes);
 app.use('/api/store', storeRoutes);
-console.log('Store routes registered');
 app.use('/api/orders', orderRoutes);
-console.log('✅ Order routes registered at /api/orders');
 app.use('/api/upload', uploadRoutes);
 app.use('/api/payment', paymentRoutes);
-console.log('Payment routes registered');
 
-// Serve uploads statically
-app.use('/uploads', express.static(path.join(path.resolve(), 'uploads')));
+// Note: Sensitive uploads (prescriptions, profiles) are stored outside public static directories
+// and served only through authenticated ownership-checked endpoints.
 
-// Serve public assets (images) statically
-app.use('/assets', express.static(path.join(__dirname, '../../public/assets')));
+// Serve public static assets (doctor/medicine catalog images)
+if (fs.existsSync(config.publicAssetsDir)) {
+  app.use('/assets', express.static(config.publicAssetsDir));
+}
 
-// Production static
-if (NODE_ENV === 'production') {
-  app.use(express.static(path.join(__dirname, '../../dist')));
+// Production Frontend Static Serving
+if (NODE_ENV === 'production' && fs.existsSync(config.distDir)) {
+  app.use(express.static(config.distDir));
 
-  app.get('*', (req, res) => {
-    res.sendFile(path.join(__dirname, '../../dist/index.html'));
+  app.get(/^(?!\/api\/|\/health$).*/, (_req, res) => {
+    res.sendFile(path.join(config.distDir, 'index.html'));
   });
 }
 
-// 404
+// 404 & Error Handlers
 app.use(notFoundHandler);
-
-// Errors
 app.use(errorHandler);
 
-// Start Server
-async function startServer() {
-  try {
-    // 1. Connect MongoDB
-    const mongoResult = await connectMongoDB();
-    if (!mongoResult.success) throw new Error('MongoDB connection failed');
+let serverInstance = null;
 
-    // 2. Connect RabbitMQ (Optional but recommended)
+export async function shutdownServer(signal = 'SIGTERM') {
+  console.log(`${signal} received. Closing server gracefully...`);
+  stopReminderScheduler();
+  await stopNotificationWorker().catch(() => {});
+
+  if (serverInstance) {
+    await new Promise((resolve) => serverInstance.close(resolve));
+    serverInstance = null;
+  }
+
+  await closeRabbitMQ().catch(() => {});
+  if (redisClient?.isOpen) {
+    await redisClient.quit().catch(() => {});
+  }
+  await closeMongoDB().catch(() => {});
+}
+
+export async function startServer() {
+  try {
+    ENV.validateEnv();
+
+    // 1. Required: MongoDB
+    const mongoResult = await connectMongoDB();
+    if (!mongoResult.success) {
+      throw new Error('MongoDB connection failed');
+    }
+
+    // 2. Optional: RabbitMQ
     try {
       const rabbitmq = await connectRabbitMQ();
       if (rabbitmq.success && rabbitmq.connection) {
         console.log('✅ RabbitMQ connected');
-        // Start Notification Worker
         startNotificationWorker();
       } else {
-        console.warn('⚠️ RabbitMQ not available. Notifications will be limited.');
+        console.warn('⚠️ RabbitMQ not available. Background notifications will use direct fallback.');
       }
     } catch (err) {
       console.warn('⚠️ RabbitMQ connection failed:', err.message);
     }
 
-    // 3. Connect ElasticSearch (Optional)
+    // 3. Optional: Redis
+    try {
+      const redisRes = await connectRedis();
+      if (redisRes.success) {
+        console.log('✅ Redis connected');
+      }
+    } catch {
+      console.warn('⚠️ Redis not available. Caching disabled.');
+    }
+
+    // 4. Optional: ElasticSearch
     try {
       await connectElasticSearch();
     } catch (err) {
       console.warn('⚠️ ElasticSearch not available. Search will fallback to DB.');
     }
 
-    // 4. Start Appointment Reminder Scheduler
+    // 5. Singleton Appointment Reminder Scheduler
     startReminderScheduler();
 
-    const server = app.listen(PORT, () => {
-      console.log(`🚀 Server running on port ${PORT} (${NODE_ENV})`);
+    serverInstance = app.listen(config.port, () => {
+      console.log(`🚀 Server running on port ${config.port} (${NODE_ENV})`);
     });
 
-    // Error Handlers
-    process.on('unhandledRejection', (err) => {
-      console.error('UNHANDLED REJECTION:', err);
-      // Don't exit process in dev for better DX
-      if (NODE_ENV !== 'development') server.close(() => process.exit(1));
-    });
+    process.on('SIGTERM', () => shutdownServer('SIGTERM').then(() => process.exit(0)));
+    process.on('SIGINT', () => shutdownServer('SIGINT').then(() => process.exit(0)));
 
-    process.on('uncaughtException', (err) => {
-      console.error('UNCAUGHT EXCEPTION:', err);
-      // Don't exit process in dev
-      if (NODE_ENV !== 'development') server.close(() => process.exit(1));
-    });
-
-    process.on('SIGTERM', () => {
-      console.log('SIGTERM received. Shutting down.');
-      server.close();
-    });
-
-    return { server };
+    return { server: serverInstance };
   } catch (error) {
-    console.error('Server startup failed:', error);
+    console.error('❌ Server startup failed:', error.message);
     process.exit(1);
   }
 }
@@ -210,4 +246,4 @@ if (process.env.NODE_ENV !== 'test') {
   startServer();
 }
 
-export { app, startServer };
+export { app };

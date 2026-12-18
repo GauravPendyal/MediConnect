@@ -1,277 +1,198 @@
 import express from 'express';
-import { signupUser, loginUser, approveDoctor, getPendingDoctors } from '../services/authService.js';
+import rateLimit from 'express-rate-limit';
+import {
+  signupUser,
+  loginUser,
+  logoutUser,
+  requestPasswordReset,
+  resetPassword,
+  changeUserPassword,
+} from '../services/authService.js';
+import { authenticateToken } from '../middleware/authMiddleware.js';
+import { validateBody } from '../middleware/validate.js';
+import {
+  signupSchema,
+  loginSchema,
+  forgotPasswordSchema,
+  resetPasswordSchema,
+  changePasswordSchema,
+} from '../validation/schemas.js';
 
 const router = express.Router();
 
-// Signup endpoint
-router.post('/signup', async (req, res) => {
+const isTestEnv = process.env.NODE_ENV === 'test';
+
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: isTestEnv ? 1000 : 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, message: 'Too many login attempts. Please try again later.' },
+});
+
+const signupLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  max: isTestEnv ? 1000 : 15,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, message: 'Too many registration attempts. Please try again later.' },
+});
+
+const passwordResetLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: isTestEnv ? 1000 : 8,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { success: false, message: 'Too many password reset attempts. Please try again later.' },
+});
+
+// Public Registration (patient and doctor only)
+router.post('/signup', signupLimiter, validateBody(signupSchema), async (req, res) => {
   try {
-    const { name, email, password, role, mobile, gender } = req.body;
-    
-    if (!name || !email || !password || !role) {
-      return res.status(400).json({ 
-        success: false, 
-        message: 'Missing required fields: name, email, password, role' 
-      });
-    }
-    
-    const result = await signupUser({ name, email, password, role, mobile, gender });
-    
+    const result = await signupUser(req.body);
     res.status(201).json({
       success: true,
-      message: role === 'doctor' 
-        ? 'Account created. Awaiting admin approval.'
-        : 'Account created successfully.',
-      data: result
+      message:
+        req.body.role === 'doctor'
+          ? 'Account created. Awaiting admin approval.'
+          : 'Account created successfully.',
+      data: result,
     });
   } catch (error) {
-    console.error('Signup error:', error);
-    res.status(400).json({
+    const status = error.statusCode || 400;
+    res.status(status).json({
       success: false,
-      message: error.message || 'Signup failed'
+      message: error.message || 'Signup failed',
     });
   }
 });
 
-// Login endpoint
-router.post('/login', async (req, res) => {
+// Login
+router.post('/login', loginLimiter, validateBody(loginSchema), async (req, res) => {
   try {
     const { email, password, role } = req.body;
-    
-    if (!email || !password || !role) {
-      return res.status(400).json({
-        success: false,
-        message: 'Missing required fields: email, password, role'
-      });
-    }
-    
     const result = await loginUser(email, password, role);
-    
+
     res.json({
       success: true,
       message: 'Login successful',
-      data: result
+      data: result,
     });
   } catch (error) {
-    console.error('Login error:', error);
-    
-    if (error.message === 'DOCTOR_PENDING_APPROVAL') {
+    if (error.code === 'DOCTOR_PENDING_APPROVAL' || error.message === 'DOCTOR_PENDING_APPROVAL') {
       return res.status(403).json({
         success: false,
         code: 'DOCTOR_PENDING_APPROVAL',
-        message: 'Your doctor account is awaiting admin approval. You will receive an email once approved.'
+        message: 'Your doctor account is awaiting admin approval. You will receive an email once approved.',
       });
     }
-    
-    if (error.message === 'DOCTOR_REJECTED') {
+
+    if (error.code === 'DOCTOR_REJECTED' || error.message === 'DOCTOR_REJECTED') {
       return res.status(403).json({
         success: false,
         code: 'DOCTOR_REJECTED',
-        message: 'Your doctor account was not approved. Please contact support.'
+        message: 'Your doctor account was not approved. Please contact support.',
       });
     }
-    
-    res.status(401).json({
+
+    if (error.code === 'ACCOUNT_DEACTIVATED') {
+      return res.status(403).json({
+        success: false,
+        code: 'ACCOUNT_DEACTIVATED',
+        message: error.message,
+      });
+    }
+
+    res.status(error.statusCode || 401).json({
       success: false,
-      message: error.message || 'Login failed'
+      message: error.message || 'Invalid email or password',
     });
   }
 });
 
-// Get pending doctors (admin only)
-router.get('/pending-doctors', async (req, res) => {
+// Current authenticated user session check
+router.get('/me', authenticateToken, (req, res) => {
+  res.json({
+    success: true,
+    data: {
+      userId: req.user.userId,
+      email: req.user.email,
+      name: req.user.name,
+      role: req.user.role,
+      status: req.user.status,
+    },
+  });
+});
+
+// Logout (revokes existing tokens by bumping tokenVersion)
+router.post('/logout', authenticateToken, async (req, res) => {
   try {
-    const doctors = await getPendingDoctors();
+    await logoutUser(req.user.userId);
     res.json({
       success: true,
-      data: doctors
+      message: 'Logged out successfully',
     });
   } catch (error) {
-    console.error('Get pending doctors error:', error);
     res.status(500).json({
       success: false,
-      message: error.message || 'Failed to fetch pending doctors'
+      message: 'Failed to log out',
     });
   }
 });
 
-// Approve doctor (admin only)
-router.post('/approve-doctor', async (req, res) => {
+// Authenticated password change (for any role)
+router.put('/change-password', authenticateToken, validateBody(changePasswordSchema), async (req, res) => {
   try {
-    const { doctorId } = req.body;
-    
-    if (!doctorId) {
-      return res.status(400).json({
-        success: false,
-        message: 'Doctor ID is required'
-      });
-    }
-    
-    const result = await approveDoctor(doctorId);
-    
+    const { currentPassword, newPassword } = req.body;
+    const result = await changeUserPassword(req.user.userId, currentPassword, newPassword);
     res.json({
       success: true,
-      message: 'Doctor approved successfully',
-      data: result
+      message: 'Password changed successfully',
+      data: result,
     });
   } catch (error) {
-    console.error('Approve doctor error:', error);
-    res.status(400).json({
+    res.status(error.statusCode || 400).json({
       success: false,
-      message: error.message || 'Failed to approve doctor'
+      message: error.message || 'Failed to change password',
     });
   }
 });
 
-// Forgot password endpoint
-router.post('/forgot-password', async (req, res) => {
+// Forgot password (never leaks existence or raw token)
+router.post('/forgot-password', passwordResetLimiter, validateBody(forgotPasswordSchema), async (req, res) => {
   try {
     const { email, role } = req.body;
-    
-    if (!email || !role) {
-      return res.status(400).json({
-        success: false,
-        message: 'Email and role are required'
-      });
-    }
+    await requestPasswordReset(email, role);
 
-    const { getDB } = await import('../config/mongodb.js');
-    const db = getDB();
-    const usersCollection = db.collection('users');
-
-    // Find user by email and role
-    const user = await usersCollection.findOne({ 
-      email: email.toLowerCase().trim(),
-      role: role
-    });
-
-    if (!user) {
-      // Don't reveal if user exists for security
-      return res.json({
-        success: true,
-        message: 'If an account with that email exists, a password reset link has been sent.'
-      });
-    }
-
-    // Generate a simple reset token (in production, use crypto.randomBytes)
-    const resetToken = Math.random().toString(36).substring(2, 15) + Math.random().toString(36).substring(2, 15);
-    const resetTokenExpiry = new Date();
-    resetTokenExpiry.setHours(resetTokenExpiry.getHours() + 1); // Token expires in 1 hour
-
-    // Store reset token in user document
-    await usersCollection.updateOne(
-      { id: user.id },
-      {
-        $set: {
-          resetPasswordToken: resetToken,
-          resetPasswordExpires: resetTokenExpiry.toISOString(),
-          updatedAt: new Date().toISOString()
-        }
-      }
-    );
-
-    // In production, send email with reset link
-    // For now, we'll just return success
-    // TODO: Implement email service to send reset link
-    
     res.json({
       success: true,
-      message: 'If an account with that email exists, a password reset link has been sent.',
-      // In development, return token for testing (remove in production)
-      ...(process.env.NODE_ENV === 'development' && { resetToken })
+      message: 'If an account with that email exists, password reset instructions have been sent.',
     });
   } catch (error) {
-    console.error('Forgot password error:', error);
+    console.error('Forgot password error:', error.message);
     res.status(500).json({
       success: false,
-      message: 'Failed to process password reset request'
+      message: 'Failed to process password reset request',
     });
   }
 });
 
-// Reset password endpoint
-router.post('/reset-password', async (req, res) => {
+// Reset password (one-time token, atomically invalidated)
+router.post('/reset-password', passwordResetLimiter, validateBody(resetPasswordSchema), async (req, res) => {
   try {
     const { token, newPassword, email, role } = req.body;
-    
-    if (!token || !newPassword || !email || !role) {
-      return res.status(400).json({
-        success: false,
-        message: 'Token, new password, email, and role are required'
-      });
-    }
-
-    if (newPassword.length < 6) {
-      return res.status(400).json({
-        success: false,
-        message: 'Password must be at least 6 characters'
-      });
-    }
-
-    const { getDB } = await import('../config/mongodb.js');
-    const db = getDB();
-    const usersCollection = db.collection('users');
-
-    // Find user by email, role, and valid token
-    const user = await usersCollection.findOne({
-      email: email.toLowerCase().trim(),
-      role: role,
-      resetPasswordToken: token,
-      resetPasswordExpires: { $gt: new Date().toISOString() }
-    });
-
-    if (!user) {
-      return res.status(400).json({
-        success: false,
-        message: 'Invalid or expired reset token'
-      });
-    }
-
-    // Hash new password
-    const { hashPassword } = await import('../services/authService.js');
-    const hashedPassword = await hashPassword(newPassword);
-
-    // Update password and clear reset token
-    await usersCollection.updateOne(
-      { id: user.id },
-      {
-        $set: {
-          password: hashedPassword,
-          updatedAt: new Date().toISOString()
-        },
-        $unset: {
-          resetPasswordToken: '',
-          resetPasswordExpires: ''
-        }
-      }
-    );
+    await resetPassword({ token, newPassword, email, role });
 
     res.json({
       success: true,
-      message: 'Password reset successfully. You can now login with your new password.'
+      message: 'Password reset successfully. You can now login with your new password.',
     });
   } catch (error) {
-    console.error('Reset password error:', error);
-    res.status(500).json({
+    res.status(error.statusCode || 400).json({
       success: false,
-      message: 'Failed to reset password'
+      message: error.message || 'Invalid or expired reset token',
     });
   }
 });
 
 export default router;
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-

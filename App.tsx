@@ -1,12 +1,12 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { LandingPage } from "./components/pages/LandingPage";
 import { LoginPage } from "./components/pages/LoginPage";
 import { PatientDashboard } from "./components/pages/PatientDashboard";
 import { DoctorDashboard } from "./components/pages/DoctorDashboard";
 import { AppointmentBooking } from "./components/pages/AppointmentBook";
 import { BrowseDoctors } from "./components/pages/BrowseDoctors";
-
 import { AdminDashboard } from "./components/pages/AdminDashboard";
+import { authAPI } from "./utils/api";
 import type {
   NavigateFn,
   Page,
@@ -20,57 +20,125 @@ const defaultRoleDestination: Record<UserRole, Page> = {
   admin: "admin-dashboard",
 };
 
-export default function App() {
-  const [currentPage, setCurrentPage] =
-    useState<Page>("landing");
-  const [isAuthenticated, setIsAuthenticated] =
-    useState(false);
-  const [pendingPage, setPendingPage] =
-    useState<Page | null>(null);
-  const [userRole, setUserRole] =
-    useState<UserRole | null>(null);
-  const [userInfo, setUserInfo] =
-    useState<UserInfo | null>(() => {
-      // Safely access localStorage
-      if (typeof window !== 'undefined') {
-        try {
-          const storedUser = localStorage.getItem('user');
-          if (storedUser) {
-            const user = JSON.parse(storedUser);
-            return {
-              userId: user.userId || user.id,
-              name: user.name,
-              email: user.email,
-              role: user.role,
-              mobile: user.mobile,
-              gender: user.gender,
-            };
-          }
-        } catch (e) {
-          console.error('Failed to parse user data from localStorage', e);
-        }
-      }
-      return null;
-    });
+const protectedPageRoles: Partial<Record<Page, UserRole[]>> = {
+  "patient-dashboard": ["patient"],
+  "doctor-dashboard": ["doctor"],
+  "admin-dashboard": ["admin"],
+  appointment: ["patient"],
+};
 
-  const scrollToTop = () =>
-    window.scrollTo({ top: 0, behavior: "smooth" });
+export default function App() {
+  const [currentPage, setCurrentPage] = useState<Page>("landing");
+  const [isAuthenticated, setIsAuthenticated] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    return Boolean(localStorage.getItem("token") && localStorage.getItem("user"));
+  });
+  const [pendingPage, setPendingPage] = useState<Page | null>(null);
+  const [userRole, setUserRole] = useState<UserRole | null>(() => {
+    if (typeof window === "undefined") return null;
+    try {
+      const storedUser = localStorage.getItem("user");
+      if (storedUser) {
+        const user = JSON.parse(storedUser);
+        return (user.role as UserRole) || null;
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  });
+  const [userInfo, setUserInfo] = useState<UserInfo | null>(() => {
+    if (typeof window !== "undefined") {
+      try {
+        const storedUser = localStorage.getItem("user");
+        if (storedUser) {
+          const user = JSON.parse(storedUser);
+          return {
+            userId: user.userId || user.id,
+            name: user.name,
+            email: user.email,
+            role: user.role,
+            mobile: user.mobile,
+            gender: user.gender,
+          };
+        }
+      } catch {
+        // Ignore corrupted localStorage
+      }
+    }
+    return null;
+  });
+
+  // Verify stored token against backend on initial mount
+  useEffect(() => {
+    const token = localStorage.getItem("token");
+    if (!token) {
+      setIsAuthenticated(false);
+      setUserRole(null);
+      setUserInfo(null);
+      return;
+    }
+
+    authAPI
+      .getMe()
+      .then((res) => {
+        if (res.success && res.data) {
+          const role = res.data.role as UserRole;
+          setIsAuthenticated(true);
+          setUserRole(role);
+          setUserInfo({
+            userId: res.data.userId,
+            name: res.data.name,
+            email: res.data.email,
+            role,
+          });
+        }
+      })
+      .catch(() => {
+        setIsAuthenticated(false);
+        setUserRole(null);
+        setUserInfo(null);
+      });
+  }, []);
+
+  // Listen for 401 unauthorized events from API interceptor
+  useEffect(() => {
+    const onUnauthorized = () => {
+      setIsAuthenticated(false);
+      setUserRole(null);
+      setUserInfo(null);
+      setCurrentPage((prev) => (protectedPageRoles[prev] ? "login" : prev));
+    };
+    window.addEventListener("mediconnect:unauthorized", onUnauthorized);
+    return () => window.removeEventListener("mediconnect:unauthorized", onUnauthorized);
+  }, []);
+
+  const scrollToTop = () => window.scrollTo({ top: 0, behavior: "smooth" });
 
   const navigateToPage = (page: Page) => {
+    const allowedRoles = protectedPageRoles[page];
+    if (allowedRoles) {
+      if (!isAuthenticated || !userRole) {
+        setPendingPage(page);
+        setCurrentPage("login");
+        scrollToTop();
+        return;
+      }
+      if (!allowedRoles.includes(userRole)) {
+        setCurrentPage(defaultRoleDestination[userRole] || "landing");
+        scrollToTop();
+        return;
+      }
+    }
     setCurrentPage(page);
     scrollToTop();
   };
 
-  const handleNavigate: NavigateFn = (
-    page,
-    options
-  ) => {
-    if (
-      options?.requireAuth &&
-      !isAuthenticated
-    ) {
+  const handleNavigate: NavigateFn = (page, options) => {
+    if (options?.requireAuth && !isAuthenticated) {
       setPendingPage(page);
-      navigateToPage("login");
+      setCurrentPage("login");
+      scrollToTop();
       return;
     }
     navigateToPage(page);
@@ -80,23 +148,22 @@ export default function App() {
     setIsAuthenticated(true);
     setUserRole(role);
 
-    // Get user info from localStorage if not provided
-    if (!userData && typeof window !== 'undefined') {
+    if (!userData && typeof window !== "undefined") {
       try {
-        const storedUser = localStorage.getItem('user');
+        const storedUser = localStorage.getItem("user");
         if (storedUser) {
           const user = JSON.parse(storedUser);
           userData = {
             userId: user.userId || user.id,
-            name: user.name || '',
-            email: user.email || '',
-            role: user.role || role, // Fallback to the provided role
+            name: user.name || "",
+            email: user.email || "",
+            role: user.role || role,
             mobile: user.mobile,
             gender: user.gender,
           };
         }
-      } catch (e) {
-        console.error('Failed to parse user data during auth success', e);
+      } catch {
+        // Ignore parse failure
       }
     }
 
@@ -104,51 +171,42 @@ export default function App() {
       setUserInfo(userData);
     }
 
-    // Check if there's a redirect destination stored (from specialty selection or Find Doctors)
-    let destination: Page;
-    if (typeof window !== 'undefined') {
-      const redirectAfterLogin = sessionStorage.getItem('redirectAfterLogin');
-      if (redirectAfterLogin && role === 'patient') {
-        // Clear the redirect flag
-        sessionStorage.removeItem('redirectAfterLogin');
-        // Use the stored destination (should be patient-dashboard)
-        destination = redirectAfterLogin as Page;
-      } else {
-        // Use pending page or default destination
-        destination = pendingPage ?? defaultRoleDestination[role];
+    let destination: Page = defaultRoleDestination[role];
+    if (typeof window !== "undefined") {
+      const redirectAfterLogin = sessionStorage.getItem("redirectAfterLogin") as Page | null;
+      if (redirectAfterLogin && role === "patient") {
+        sessionStorage.removeItem("redirectAfterLogin");
+        destination = redirectAfterLogin;
+      } else if (pendingPage) {
+        const allowed = protectedPageRoles[pendingPage];
+        if (!allowed || allowed.includes(role)) {
+          destination = pendingPage;
+        }
       }
-    } else {
-      destination = pendingPage ?? defaultRoleDestination[role];
     }
 
     setPendingPage(null);
-    navigateToPage(destination);
+    setCurrentPage(destination);
+    scrollToTop();
   };
 
-  const handleLogout = () => {
+  const handleLogout = async () => {
+    await authAPI.logout();
     setIsAuthenticated(false);
     setUserRole(null);
     setUserInfo(null);
     setPendingPage(null);
-    if (typeof window !== 'undefined') {
-      localStorage.removeItem('token');
-      localStorage.removeItem('user');
-    }
-    navigateToPage("landing");
+    setCurrentPage("landing");
+    scrollToTop();
   };
 
   return (
     <div className="min-h-screen">
-      {currentPage === "landing" && (
-        <LandingPage onNavigate={handleNavigate} />
-      )}
+      {currentPage === "landing" && <LandingPage onNavigate={handleNavigate} />}
       {currentPage === "login" && (
-        <LoginPage
-          onNavigate={handleNavigate}
-          onAuthSuccess={handleAuthSuccess}
-        />
+        <LoginPage onNavigate={handleNavigate} onAuthSuccess={handleAuthSuccess} />
       )}
-      {currentPage === "patient-dashboard" && (
+      {currentPage === "patient-dashboard" && isAuthenticated && userRole === "patient" && (
         <PatientDashboard
           onNavigate={handleNavigate}
           onLogout={handleLogout}
@@ -156,7 +214,7 @@ export default function App() {
           userInfo={userInfo}
         />
       )}
-      {currentPage === "doctor-dashboard" && (
+      {currentPage === "doctor-dashboard" && isAuthenticated && userRole === "doctor" && (
         <DoctorDashboard
           onNavigate={handleNavigate}
           onLogout={handleLogout}
@@ -164,7 +222,7 @@ export default function App() {
           userInfo={userInfo}
         />
       )}
-      {currentPage === "admin-dashboard" && (
+      {currentPage === "admin-dashboard" && isAuthenticated && userRole === "admin" && (
         <AdminDashboard
           onNavigate={handleNavigate}
           onLogout={handleLogout}
@@ -172,17 +230,10 @@ export default function App() {
           userInfo={userInfo}
         />
       )}
-      {currentPage === "appointment" && (
-        <AppointmentBooking
-          onNavigate={handleNavigate}
-        />
+      {currentPage === "appointment" && isAuthenticated && userRole === "patient" && (
+        <AppointmentBooking onNavigate={handleNavigate} />
       )}
-      {currentPage === "browse-doctors" && (
-        <BrowseDoctors
-          onNavigate={handleNavigate}
-        />
-      )}
-    
+      {currentPage === "browse-doctors" && <BrowseDoctors onNavigate={handleNavigate} />}
     </div>
   );
 }

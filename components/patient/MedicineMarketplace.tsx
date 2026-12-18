@@ -1,7 +1,7 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
 import { Search, ShoppingCart, Plus, Star, Loader2, Filter, X, SlidersHorizontal } from 'lucide-react';
-import { marketplaceAPI } from '../../src/services/patientService';
+import { marketplaceAPI, storeAPI } from '../../src/services/patientService';
 import CartDrawer from './CartDrawer';
 import CheckoutPage from './CheckoutPage';
 
@@ -42,6 +42,7 @@ interface Medicine {
     description: string;
     stock: number;
     image: string;
+    requiresPrescription?: boolean;
 }
 
 export default function MedicineMarketplace() {
@@ -128,72 +129,35 @@ export default function MedicineMarketplace() {
 
     const fetchCart = async () => {
         try {
-            const res = await fetch('http://localhost:3001/api/store/cart', {
-                headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
-            });
-            const data = await res.json();
-            if (data.success) setCart(data.data.items || []);
+            const data = await storeAPI.getCart();
+            setCart(data?.items || []);
         } catch (error) {
-            console.error('Failed to fetch cart', error);
+            setCart([]);
         }
     };
 
     const addToCart = async (medicine: Medicine) => {
-        if (!medicine || !medicine.id) {
-            console.error('Invalid medicine data');
-            return;
-        }
-        
+        if (!medicine || !medicine.id) return;
+
         try {
             const existing = cart.find(i => i.medicineId === medicine.id);
             const qty = existing ? existing.quantity + 1 : 1;
-
-            const res = await fetch('http://localhost:3001/api/store/cart', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${localStorage.getItem('token')}`
-                },
-                body: JSON.stringify({ medicineId: medicine.id, quantity: qty })
-            });
-
-            const data = await res.json();
-            
-            if (!res.ok || !data.success) {
-                throw new Error(data.message || 'Failed to add to cart');
-            }
-
+            await storeAPI.setCartItemQuantity(medicine.id, qty);
             await fetchCart();
             setIsCartOpen(true);
         } catch (error: any) {
-            console.error('Failed to add to cart', error);
-            alert(error.message || 'Failed to add item to cart. Please try again.');
+            alert(error.response?.data?.message || error.message || 'Failed to add item to cart.');
         }
     };
 
     const updateQuantity = async (id: string, qty: number) => {
-        // Prevent removing items - minimum quantity is 1
-        if (qty < 1 || !id) return;
-        
+        if (qty < 0 || !id) return;
+
         try {
-            const res = await fetch('http://localhost:3001/api/store/cart', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${localStorage.getItem('token')}`
-                },
-                body: JSON.stringify({ medicineId: id, quantity: qty })
-            });
-            
-            const data = await res.json();
-            if (!res.ok || !data.success) {
-                throw new Error(data.message || 'Failed to update quantity');
-            }
-            
+            await storeAPI.setCartItemQuantity(id, qty);
             await fetchCart();
         } catch (error: any) {
-            console.error('Failed to update cart', error);
-            alert(error.message || 'Failed to update quantity. Please try again.');
+            alert(error.response?.data?.message || error.message || 'Failed to update quantity.');
         }
     };
 
@@ -391,6 +355,11 @@ export default function MedicineMarketplace() {
                                             target.src = generatePlaceholder(medicine.name);
                                         }}
                                     />
+                                    {medicine.requiresPrescription && (
+                                        <span className="absolute top-3 left-3 bg-amber-100 text-amber-800 text-xs font-bold px-2 py-1 rounded-md">
+                                            Rx Required
+                                        </span>
+                                    )}
                                     {medicine.stock < 10 && (
                                         <span className="absolute top-3 right-3 bg-red-100 text-red-600 text-xs font-bold px-2 py-1 rounded-md">
                                             Only {medicine.stock} left

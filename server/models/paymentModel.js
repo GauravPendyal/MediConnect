@@ -1,158 +1,196 @@
 /**
  * Payment Model
- * Stores payment information for appointments
+ * Stores authoritative payment orders, verified transactions, and refunds.
  */
 
+import crypto from 'crypto';
 import { getDB } from '../config/mongodb.js';
 
-/**
- * Get payments collection
- */
+export const PAYMENT_STATUSES = {
+  CREATED: 'created',
+  PENDING: 'pending',
+  PAID: 'paid',
+  FAILED: 'failed',
+  CANCELLED: 'cancelled',
+  REFUND_PENDING: 'refund_pending',
+  REFUNDED: 'refunded',
+};
+
 export function getPaymentsCollection() {
-  const db = getDB();
-  return db.collection('payments');
+  return getDB().collection('payments');
 }
 
-/**
- * Create a new payment record
- * @param {Object} paymentData - Payment data
- * @returns {Promise<Object>} Created payment record
- */
-export async function createPayment(paymentData) {
+export async function createPaymentRecord(paymentData) {
   const collection = getPaymentsCollection();
+  const now = new Date().toISOString();
+
   const payment = {
-    id: `pay_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
-    appointmentId: paymentData.appointmentId,
-    patientId: paymentData.patientId,
-    doctorId: paymentData.doctorId,
-    amount: paymentData.amount,
-    consultationFee: paymentData.consultationFee,
-    paymentType: paymentData.paymentType, // 'advance' or 'full' or 'remaining'
-    paymentMethod: paymentData.paymentMethod, // 'razorpay', 'stripe', 'cash', 'card'
-    paymentStatus: paymentData.paymentStatus || 'pending', // pending, success, failed, refunded
-    transactionId: paymentData.transactionId || null,
-    razorpayOrderId: paymentData.razorpayOrderId || null,
-    razorpayPaymentId: paymentData.razorpayPaymentId || null,
-    razorpaySignature: paymentData.razorpaySignature || null,
+    id: paymentData.id || `pay_${crypto.randomUUID()}`,
+    userId: paymentData.userId,
+    patientId: paymentData.patientId || paymentData.userId,
+    doctorId: paymentData.doctorId || null,
+    purpose: paymentData.purpose || 'appointment', // 'appointment' | 'order'
+    appointmentId: paymentData.appointmentId || null,
+    orderId: paymentData.orderId || null, // internal business order ID once created
+    amount: Number(paymentData.amount),
+    amountInPaise: Number(paymentData.amountInPaise ?? Math.round(Number(paymentData.amount) * 100)),
+    consultationFee: paymentData.consultationFee ? Number(paymentData.consultationFee) : null,
     currency: paymentData.currency || 'INR',
+    paymentType: paymentData.paymentType || 'full', // 'advance' | 'full'
+    paymentMethod: paymentData.paymentMethod || 'razorpay',
+    provider: paymentData.provider || 'razorpay', // 'razorpay' | 'mock_dev'
+    isSimulated: Boolean(paymentData.isSimulated),
+    paymentStatus: paymentData.paymentStatus || PAYMENT_STATUSES.CREATED,
+    razorpayOrderId: paymentData.razorpayOrderId,
+    ...(paymentData.razorpayPaymentId ? { razorpayPaymentId: paymentData.razorpayPaymentId } : {}),
+    ...(paymentData.razorpaySignature ? { razorpaySignature: paymentData.razorpaySignature } : {}),
+    ...(paymentData.idempotencyKey ? { idempotencyKey: paymentData.idempotencyKey } : {}),
+    consumedByType: paymentData.consumedByType || null,
+    consumedById: paymentData.consumedById || null,
+    consumedAt: paymentData.consumedAt || null,
+    refundId: null,
+    refundAmount: 0,
+    refundReason: null,
+    refundedAt: null,
     metadata: paymentData.metadata || {},
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString()
+    paidAt: null,
+    failedReason: null,
+    createdAt: now,
+    updatedAt: now,
   };
-  
+
   await collection.insertOne(payment);
   return payment;
 }
 
-/**
- * Get payment by ID
- * @param {string} paymentId - Payment ID
- * @returns {Promise<Object|null>} Payment or null
- */
 export async function getPaymentById(paymentId) {
-  const collection = getPaymentsCollection();
-  return await collection.findOne({ id: paymentId });
+  if (!paymentId) return null;
+  return await getPaymentsCollection().findOne({ id: paymentId });
 }
 
-/**
- * Get payment by appointment ID
- * @param {string} appointmentId - Appointment ID
- * @returns {Promise<Array>} Array of payments
- */
+export async function getPaymentByGatewayOrderId(razorpayOrderId) {
+  if (!razorpayOrderId) return null;
+  return await getPaymentsCollection().findOne({ razorpayOrderId });
+}
+
+export async function getPaymentByGatewayPaymentId(razorpayPaymentId) {
+  if (!razorpayPaymentId) return null;
+  return await getPaymentsCollection().findOne({ razorpayPaymentId });
+}
+
+export async function getPaymentByIdempotencyKey(userId, idempotencyKey) {
+  if (!userId || !idempotencyKey) return null;
+  return await getPaymentsCollection().findOne({ userId, idempotencyKey });
+}
+
 export async function getPaymentsByAppointmentId(appointmentId) {
-  const collection = getPaymentsCollection();
-  return await collection.find({ appointmentId }).toArray();
+  return await getPaymentsCollection().find({ appointmentId }).sort({ createdAt: -1 }).toArray();
+}
+
+export async function getPaymentsByPatientId(patientId, { page = 1, limit = 50 } = {}) {
+  const skip = (page - 1) * limit;
+  return await getPaymentsCollection()
+    .find({ $or: [{ userId: patientId }, { patientId }] })
+    .sort({ createdAt: -1 })
+    .skip(skip)
+    .limit(limit)
+    .toArray();
 }
 
 /**
- * Get payments by patient ID
- * @param {string} patientId - Patient ID
- * @returns {Promise<Array>} Array of payments
+ * Atomically transition payment status only if current status is in expectedFromStatuses.
  */
-export async function getPaymentsByPatientId(patientId) {
+export async function transitionPaymentStatus(paymentId, expectedFromStatuses, nextStatus, updateData = {}) {
   const collection = getPaymentsCollection();
-  return await collection.find({ patientId }).sort({ createdAt: -1 }).toArray();
-}
+  const allowed = Array.isArray(expectedFromStatuses) ? expectedFromStatuses : [expectedFromStatuses];
 
-/**
- * Update payment status
- * @param {string} paymentId - Payment ID
- * @param {string} status - New payment status
- * @param {Object} updateData - Additional data to update
- * @returns {Promise<Object|null>} Updated payment or null
- */
-export async function updatePaymentStatus(paymentId, status, updateData = {}) {
-  const collection = getPaymentsCollection();
-  
-  const update = {
-    $set: {
-      paymentStatus: status,
-      updatedAt: new Date().toISOString(),
-      ...updateData
-    }
-  };
-  
-  const result = await collection.findOneAndUpdate(
-    { id: paymentId },
-    update,
+  return await collection.findOneAndUpdate(
+    {
+      id: paymentId,
+      paymentStatus: { $in: allowed },
+    },
+    {
+      $set: {
+        paymentStatus: nextStatus,
+        updatedAt: new Date().toISOString(),
+        ...updateData,
+      },
+    },
     { returnDocument: 'after' }
   );
-  
-  return result;
 }
 
 /**
- * Get total amount paid for appointment
- * @param {string} appointmentId - Appointment ID
- * @returns {Promise<number>} Total amount paid
+ * Atomically bind a verified paid payment to a business entity (appointment or order) to prevent replay.
  */
+export async function consumePaymentForTransaction(paymentId, userId, targetType, targetId) {
+  const collection = getPaymentsCollection();
+  const now = new Date().toISOString();
+
+  return await collection.findOneAndUpdate(
+    {
+      id: paymentId,
+      userId,
+      paymentStatus: PAYMENT_STATUSES.PAID,
+      consumedById: null,
+    },
+    {
+      $set: {
+        consumedByType: targetType,
+        consumedById: targetId,
+        consumedAt: now,
+        ...(targetType === 'appointment' ? { appointmentId: targetId } : { orderId: targetId }),
+        updatedAt: now,
+      },
+    },
+    { returnDocument: 'after' }
+  );
+}
+
+/**
+ * Release a payment reservation if transaction creation fails before completion.
+ */
+export async function releaseConsumedPayment(paymentId, targetId) {
+  const collection = getPaymentsCollection();
+  return await collection.findOneAndUpdate(
+    {
+      id: paymentId,
+      consumedById: targetId,
+    },
+    {
+      $set: {
+        consumedByType: null,
+        consumedById: null,
+        consumedAt: null,
+        appointmentId: null,
+        orderId: null,
+        updatedAt: new Date().toISOString(),
+      },
+    },
+    { returnDocument: 'after' }
+  );
+}
+
+export async function updatePaymentStatus(paymentId, status, updateData = {}) {
+  return await getPaymentsCollection().findOneAndUpdate(
+    { id: paymentId },
+    {
+      $set: {
+        paymentStatus: status,
+        updatedAt: new Date().toISOString(),
+        ...updateData,
+      },
+    },
+    { returnDocument: 'after' }
+  );
+}
+
 export async function getTotalPaidForAppointment(appointmentId) {
-  const collection = getPaymentsCollection();
-  
-  const payments = await collection.find({
-    appointmentId,
-    paymentStatus: 'success'
-  }).toArray();
-  
-  return payments.reduce((total, payment) => total + payment.amount, 0);
-}
-
-/**
- * Check if appointment has advance payment
- * @param {string} appointmentId - Appointment ID
- * @returns {Promise<boolean>} True if advance payment exists
- */
-export async function hasAdvancePayment(appointmentId) {
-  const collection = getPaymentsCollection();
-  
-  const payment = await collection.findOne({
-    appointmentId,
-    paymentType: 'advance',
-    paymentStatus: 'success'
-  });
-  
-  return !!payment;
-}
-
-/**
- * Get payment summary for patient
- * @param {string} patientId - Patient ID
- * @returns {Promise<Object>} Payment summary
- */
-export async function getPatientPaymentSummary(patientId) {
-  const collection = getPaymentsCollection();
-  
-  const payments = await collection.find({ patientId }).toArray();
-  
-  const summary = {
-    totalPayments: payments.length,
-    totalAmountPaid: payments
-      .filter(p => p.paymentStatus === 'success')
-      .reduce((total, p) => total + p.amount, 0),
-    pendingPayments: payments.filter(p => p.paymentStatus === 'pending').length,
-    failedPayments: payments.filter(p => p.paymentStatus === 'failed').length,
-    successPayments: payments.filter(p => p.paymentStatus === 'success').length
-  };
-  
-  return summary;
+  const payments = await getPaymentsCollection()
+    .find({
+      appointmentId,
+      paymentStatus: { $in: [PAYMENT_STATUSES.PAID, 'success'] },
+    })
+    .toArray();
+  return payments.reduce((total, payment) => total + (payment.amount || 0), 0);
 }

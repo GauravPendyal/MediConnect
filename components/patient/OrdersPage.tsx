@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { Package, Calendar, ChevronRight, Truck, CheckCircle, Smartphone, Wallet, Loader2, X, MapPin, Trash2 } from 'lucide-react';
+import { Package, Calendar, ChevronRight, Truck, CheckCircle, Wallet, Loader2, X, MapPin, Trash2 } from 'lucide-react';
+import { marketplaceAPI } from '../../src/services/patientService';
 
 export default function OrdersPage() {
     const [orders, setOrders] = useState<any[]>([]);
@@ -28,85 +29,10 @@ export default function OrdersPage() {
         setLoading(true);
         setError(null);
         try {
-            const token = localStorage.getItem('token');
-            if (!token) {
-                throw new Error('Not authenticated. Please login again.');
-            }
-
-            // Get base URL and ensure it doesn't have trailing /api
-            let apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:3001';
-            // Remove trailing /api if present to avoid double /api/api/
-            apiUrl = apiUrl.replace(/\/api\/?$/, '');
-            const url = `${apiUrl}/api/orders`;
-            console.log('📦 Fetching orders from:', url);
-            const res = await fetch(url, {
-                headers: { 'Authorization': `Bearer ${token}` }
-            });
-            
-            console.log('📦 Orders response status:', res.status);
-
-            if (!res.ok) {
-                let errorMessage = `Failed to fetch orders: ${res.status}`;
-                try {
-                    const errorData = await res.json();
-                    errorMessage = errorData.message || errorMessage;
-                } catch {
-                    errorMessage = res.statusText || errorMessage;
-                }
-
-                if (res.status === 401) {
-                    throw new Error('Session expired. Please login again.');
-                } else if (res.status === 404) {
-                    // No orders found is not an error, just empty array
-                    setOrders([]);
-                    setLoading(false);
-                    return;
-                } else {
-                    throw new Error(errorMessage);
-                }
-            }
-
-            let data;
-            try {
-                const responseText = await res.text();
-                console.log('📦 Raw response text:', responseText.substring(0, 500));
-                data = JSON.parse(responseText);
-            } catch (parseError) {
-                console.error('❌ Failed to parse response:', parseError);
-                throw new Error('Invalid response from server');
-            }
-
-            console.log('📦 Parsed response data:', {
-                success: data.success,
-                hasData: !!data.data,
-                dataIsArray: Array.isArray(data.data),
-                dataLength: Array.isArray(data.data) ? data.data.length : 'not an array',
-                fullData: data
-            });
-
-            if (data.success && Array.isArray(data.data)) {
-                console.log('✅ Orders fetched successfully:', data.data.length, 'orders');
-                if (data.data.length > 0) {
-                    console.log('📦 First order:', {
-                        id: data.data[0].id,
-                        status: data.data[0].status,
-                        totalAmount: data.data[0].totalAmount,
-                        itemsCount: data.data[0].items?.length
-                    });
-                }
-                setOrders(data.data || []);
-            } else if (Array.isArray(data)) {
-                // Handle case where data is directly an array
-                console.log('✅ Orders fetched (direct array):', data.length, 'orders');
-                setOrders(data || []);
-            } else {
-                console.warn('⚠️ Unexpected orders data format:', data);
-                console.warn('⚠️ Setting empty orders array');
-                setOrders([]);
-            }
+            const ordersData = await marketplaceAPI.getOrders();
+            setOrders(Array.isArray(ordersData) ? ordersData : []);
         } catch (error: any) {
-            console.error('Failed to fetch orders', error);
-            setError(error.message || 'Failed to load orders. Please try again.');
+            setError(error.response?.data?.message || error.message || 'Failed to load orders.');
             setOrders([]);
         } finally {
             setLoading(false);
@@ -115,149 +41,43 @@ export default function OrdersPage() {
 
     const handleTrackOrder = async (orderId: string) => {
         try {
-            const token = localStorage.getItem('token');
-            if (!token) {
-                throw new Error('Not authenticated. Please login again.');
-            }
-
             setTrackingOrderId(orderId);
-            // Get base URL and ensure it doesn't have trailing /api
-            let apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:3001';
-            apiUrl = apiUrl.replace(/\/api\/?$/, '');
-            const url = `${apiUrl}/api/orders/${orderId}/track`;
-            const res = await fetch(url, {
-                headers: { 'Authorization': `Bearer ${token}` }
-            });
-
-            if (!res.ok) {
-                throw new Error(`Failed to track order: ${res.status}`);
-            }
-
-            const data = await res.json();
-            if (data.success) {
-                setTrackingInfo(data.data.trackingInfo);
-                setShowTrackingModal(true);
-            }
+            const data = await marketplaceAPI.trackOrder(orderId);
+            setTrackingInfo(data.trackingInfo);
+            setShowTrackingModal(true);
         } catch (error: any) {
-            console.error('Failed to track order', error);
-            setError(error.message || 'Failed to track order. Please try again.');
+            setError(error.response?.data?.message || error.message || 'Failed to track order.');
         }
     };
 
     const handleCancelOrder = async (orderId: string) => {
-        const confirmCancel = window.confirm('Are you sure you want to cancel this order?');
-        if (!confirmCancel) return;
+        if (!window.confirm('Are you sure you want to cancel this order?')) return;
 
         try {
             setCancellingOrderId(orderId);
-            const token = localStorage.getItem('token');
-            if (!token) {
-                throw new Error('Not authenticated. Please login again.');
-            }
-
-            // Get base URL and ensure it doesn't have trailing /api
-            let apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:3001';
-            apiUrl = apiUrl.replace(/\/api\/?$/, '');
-            const url = `${apiUrl}/api/orders/${orderId}/cancel`;
-            const res = await fetch(url, {
-                method: 'PUT',
-                headers: { 
-                    'Authorization': `Bearer ${token}`,
-                    'Content-Type': 'application/json'
-                }
-            });
-
-            if (!res.ok) {
-                throw new Error(`Failed to cancel order: ${res.status}`);
-            }
-
-            const data = await res.json();
-            if (data.success) {
-                // Update the order in the state
-                setOrders(prevOrders => 
-                    prevOrders.map(order => 
-                        order.id === orderId ? { ...order, status: 'cancelled' } : order
-                    )
-                );
-                alert('Order cancelled successfully');
-            }
+            await marketplaceAPI.cancelOrder(orderId);
+            setOrders(prevOrders =>
+                prevOrders.map(order =>
+                    order.id === orderId ? { ...order, status: 'cancelled' } : order
+                )
+            );
+            alert('Order cancelled successfully');
         } catch (error: any) {
-            console.error('Failed to cancel order', error);
-            setError(error.message || 'Failed to cancel order. Please try again.');
+            setError(error.response?.data?.message || error.message || 'Failed to cancel order.');
         } finally {
             setCancellingOrderId(null);
         }
     };
 
     const handleDeleteOrder = async (orderId: string) => {
-        const confirmDelete = window.confirm('Are you sure you want to delete this cancelled order? This action cannot be undone.');
-        if (!confirmDelete) return;
+        if (!window.confirm('Are you sure you want to delete this cancelled order? This action cannot be undone.')) return;
 
         try {
             setDeletingOrderId(orderId);
-            setError(null); // Clear any previous errors
-            const token = localStorage.getItem('token');
-            if (!token) {
-                throw new Error('Not authenticated. Please login again.');
-            }
-
-            // Get base URL and ensure it doesn't have trailing /api
-            let apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:3001';
-            apiUrl = apiUrl.replace(/\/api\/?$/, '');
-            const url = `${apiUrl}/api/orders/${orderId}`;
-            const res = await fetch(url, {
-                method: 'DELETE',
-                headers: { 
-                    'Authorization': `Bearer ${token}`,
-                    'Content-Type': 'application/json'
-                }
-            });
-
-            if (!res.ok) {
-                let errorMessage = `Failed to delete order: ${res.status}`;
-                try {
-                    const errorData = await res.json();
-                    errorMessage = errorData.message || errorMessage;
-                } catch {
-                    // If response is not JSON, use status text
-                    errorMessage = res.statusText || errorMessage;
-                }
-
-                // Handle specific error cases
-                if (res.status === 404) {
-                    // Order not found - might already be deleted, refresh the list
-                    await fetchOrders();
-                    alert('Order not found. The order list has been refreshed.');
-                    return;
-                } else if (res.status === 400) {
-                    throw new Error(errorMessage || 'Only cancelled orders can be deleted.');
-                } else if (res.status === 401) {
-                    throw new Error('Session expired. Please login again.');
-                } else {
-                    throw new Error(errorMessage);
-                }
-            }
-
-            let data;
-            try {
-                data = await res.json();
-            } catch {
-                // If response is not JSON but status is OK, assume success
-                data = { success: true };
-            }
-
-            if (data.success) {
-                // Remove the order from the state
-                setOrders(prevOrders => prevOrders.filter(order => order.id !== orderId));
-                // Also refresh the list to ensure consistency
-                await fetchOrders();
-            } else {
-                throw new Error(data.message || 'Failed to delete order');
-            }
+            await marketplaceAPI.deleteOrder(orderId);
+            setOrders(prevOrders => prevOrders.filter(order => order.id !== orderId));
         } catch (error: any) {
-            console.error('Failed to delete order', error);
-            // Don't set global error for delete failures, just show alert
-            alert(error.message || 'Failed to delete order. Please try again.');
+            alert(error.response?.data?.message || error.message || 'Failed to delete order.');
         } finally {
             setDeletingOrderId(null);
         }

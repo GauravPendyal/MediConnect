@@ -4,6 +4,7 @@ import { MedicalButton } from '../ui-kit/MedicalButton';
 import { User, Mail, Phone, MapPin, Lock, Save, Loader2, CheckCircle2, Upload, Calendar, Droplets, Activity, Heart, Weight, Thermometer, FileText, X } from 'lucide-react';
 import { UserInfo } from '../../types/navigation';
 import { patientAPI } from '../../src/services/patientService';
+import api, { SERVER_BASE_URL } from '../../utils/api';
 
 interface ProfileSettingsProps {
     userInfo?: UserInfo | null;
@@ -205,27 +206,18 @@ export function ProfileSettings({ userInfo }: ProfileSettingsProps) {
         uploadData.append('image', photoFile);
 
         try {
-            const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001/api';
-            const res = await fetch(`${API_BASE_URL}/upload/profile`, {
-                method: 'POST',
-                headers: {
-                    'Authorization': `Bearer ${localStorage.getItem('token')}`
-                },
-                body: uploadData
+            const res = await api.post('/upload/profile', uploadData, {
+                headers: { 'Content-Type': 'multipart/form-data' }
             });
-            
-            const data = await res.json();
+            const data = res.data;
             if (data.success && data.data && data.data.imageUrl) {
-                // Return full URL
-                const baseUrl = API_BASE_URL.replace('/api', '');
-                return `${baseUrl}${data.data.imageUrl}`;
+                return `${SERVER_BASE_URL}${data.data.imageUrl}`;
             } else {
                 setPhotoError(data.message || 'Failed to upload photo');
                 return null;
             }
         } catch (err: any) {
-            console.error('Upload failed', err);
-            setPhotoError('Network error. Please check your connection and try again.');
+            setPhotoError(err.response?.data?.message || 'Network error. Please try again.');
             return null;
         } finally {
             setUploadingPhoto(false);

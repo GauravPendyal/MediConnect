@@ -4,6 +4,8 @@
  */
 
 import { getDB } from '../config/mongodb.js';
+import { ObjectId } from 'mongodb';
+import { escapeRegex } from '../middleware/validate.js';
 
 /**
  * Get medicines collection
@@ -11,6 +13,36 @@ import { getDB } from '../config/mongodb.js';
 export function getMedicinesCollection() {
     const db = getDB();
     return db.collection('medicines');
+}
+
+/**
+ * Normalize a medicine document so the API always exposes a string `id`.
+ * Falls back to the MongoDB `_id` when the `id` field is missing.
+ */
+function formatMedicine(doc) {
+    if (!doc) return null;
+    if (!doc.id) {
+        doc.id = doc._id?.toString ? doc._id.toString() : doc._id;
+    }
+    return doc;
+}
+
+/**
+ * Find a medicine by either its `id` field or Mongo `_id`.
+ */
+async function findMedicine(queryId) {
+    const collection = getMedicinesCollection();
+    let medicine = await collection.findOne({ id: queryId });
+    if (!medicine) {
+        // Fallback: match by raw string _id or ObjectId
+        medicine = await collection.findOne({ _id: queryId });
+        if (!medicine && /^[0-9a-fA-F]{24}$/.test(queryId)) {
+            try {
+                medicine = await collection.findOne({ _id: new ObjectId(queryId) });
+            } catch (e) { /* ignore invalid ObjectId */ }
+        }
+    }
+    return medicine;
 }
 
 /**
@@ -47,8 +79,8 @@ export async function createMedicine(medicineData) {
  * @returns {Promise<Object|null>} Medicine or null
  */
 export async function getMedicineById(medicineId) {
-    const collection = getMedicinesCollection();
-    return await collection.findOne({ id: medicineId });
+    const medicine = await findMedicine(medicineId);
+    return formatMedicine(medicine);
 }
 
 /**
@@ -73,7 +105,8 @@ export async function getAllMedicines(filters = {}, options = {}) {
         cursor = cursor.skip(options.skip);
     }
 
-    return await cursor.toArray();
+    const docs = await cursor.toArray();
+    return docs.map(formatMedicine);
 }
 
 /**
@@ -123,12 +156,13 @@ export async function updateMedicineStock(medicineId, quantity) {
  */
 export async function searchMedicinesInDB(query) {
     const collection = getMedicinesCollection();
-    const regex = new RegExp(query, 'i');
-    return await collection.find({
+    const regex = new RegExp(escapeRegex(String(query || '').slice(0, 100)), 'i');
+    const docs = await collection.find({
         $or: [
             { name: regex },
             { description: regex },
             { category: regex }
         ]
     }).toArray();
+    return docs.map(formatMedicine);
 }

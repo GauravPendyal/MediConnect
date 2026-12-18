@@ -1,4 +1,4 @@
-import api from './api';
+import api, { API_BASE_URL } from './api';
 
 export interface User {
   id: string;
@@ -258,7 +258,6 @@ export const adminAPI = {
 
   // Export Reports
   exportReport: async (resource: 'users' | 'appointments' | 'payments' | 'logs' | 'analytics', format: 'csv' | 'pdf' = 'csv', from?: string, to?: string): Promise<Blob | any> => {
-    const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001/api';
     const token = localStorage.getItem('token');
     
     if (format === 'csv') {

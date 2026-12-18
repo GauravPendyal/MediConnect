@@ -1,112 +1,122 @@
 /**
  * OCR Service
- * Handles image text extraction using Tesseract.js
+ * Preserves raw OCR text, line structure, numeric digits (no 0->O blind substitution),
+ * and distinguishes medicine names from dosage/frequency instructions.
  */
 
 import { createWorker } from 'tesseract.js';
-import path from 'path';
+
+const HEADER_PATTERNS = [
+  /^(dr\.?|doctor|clinic|hospital|medical\s+center|rx|patient|name|age|sex|gender|date|address|phone|mobile|email|reg\.?\s*no|signature|sign)\b/i,
+  /^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}$/,
+  /^(diagnosis|symptoms|advice|follow\s*up|notes)\s*:/i,
+];
+
+const INSTRUCTION_ONLY_PATTERNS = [
+  /^(take|use|apply|drink|swallow|chew|inhale|before|after|with|without|daily|twice|thrice|once|every|morning|evening|night|bedtime|meals?|food|water|repeat|sos|prn|od|bd|tds|qid|hs)\b/i,
+  /^(tablet|tablets|tab|capsule|capsules|cap|syrup|injection|inj|cream|ointment|drops|gel|powder|suspension|inhaler)s?$/i,
+];
+
+const STRENGTH_REGEX = /\b(\d+(?:\.\d+)?\s*(?:mg|mcg|ug|g|gm|ml|l|iu|%|w\/v|w\/w))\b/i;
+const FORM_REGEX = /\b(tab(?:let)?s?|cap(?:sule)?s?|syrup|syp|inj(?:ection)?|cream|ointment|drops|gel|inhaler|suspension|powder)\b/i;
+const FREQUENCY_REGEX = /\b(once\s+daily|twice\s+daily|thrice\s+daily|every\s+\d+\s*(?:hours?|hrs?)|[01]-[01]-[01]|od|bd|bid|tds|tid|qid|qds|hs|sos|prn|at\s+night|before\s+food|after\s+food|with\s+food)\b/i;
+const DURATION_REGEX = /\b(\d+\s*(?:days?|weeks?|months?|d|w))\b/i;
 
 /**
- * Extract text from image buffer or URL
- * @param {string|Buffer} imageSource - Image URL or Buffer
- * @returns {Promise<string>} Extracted text
+ * Extract raw text from an image buffer or data URI without mutating numeric digits.
  */
 export async function extractTextFromImage(imageSource) {
-    let worker = null;
-    try {
-        worker = await createWorker('eng');
-
-        const ret = await worker.recognize(imageSource);
-        let text = ret.data.text;
-
-        // Enhanced text cleanup
-        text = text
-            // Remove common OCR artifacts
-            .replace(/\s+/g, ' ') // Normalize whitespace
-            .replace(/[|]/g, 'l') // Common OCR mistake: | to l
-            .replace(/[0O]/g, (match, offset) => {
-                // Context-aware: if surrounded by letters, likely O, else 0
-                const context = text.substring(Math.max(0, offset - 2), Math.min(text.length, offset + 3));
-                return /[a-zA-Z]/.test(context) ? 'o' : '0';
-            })
-            .replace(/[Il1]/g, (match, offset) => {
-                // Context-aware: if at start of word, likely I, else l or 1
-                const before = text.substring(Math.max(0, offset - 1), offset);
-                return /[a-zA-Z]/.test(before) ? 'l' : 'I';
-            })
-            // Remove special characters that are likely OCR errors
-            .replace(/[^\w\s\-.,()\/]/g, ' ')
-            // Clean up multiple spaces
-            .replace(/\s{2,}/g, ' ')
-            .trim();
-
-        await worker.terminate();
-        return text;
-    } catch (error) {
-        console.error('OCR Error:', error);
-        if (worker) {
-            await worker.terminate();
-        }
-        throw new Error('Failed to extract text from image');
+  let worker = null;
+  try {
+    worker = await createWorker('eng');
+    const ret = await worker.recognize(imageSource);
+    const rawText = String(ret?.data?.text || '').replace(/\r\n/g, '\n').trim();
+    const confidence = typeof ret?.data?.confidence === 'number' ? ret.data.confidence : null;
+    await worker.terminate();
+    return { rawText, confidence };
+  } catch (error) {
+    if (worker) {
+      await worker.terminate().catch(() => {});
     }
+    const err = new Error(`OCR extraction failed: ${error.message}`);
+    err.statusCode = 502;
+    throw err;
+  }
 }
 
 /**
- * Parse medicine names from text
- * Enhanced rule-based extraction with better filtering
- * @param {string} text - Raw OCR text
- * @returns {Array<string>} Potential medicine names
+ * Parse structured medicine candidates from OCR raw text while preserving line structure,
+ * strength, units, dosage form, frequency, and duration.
  */
-export function parseMedicinesFromText(text) {
-    // Common prescription headers to filter out
-    const headerPatterns = [
-        /^(Dr\.|Doctor|Date|Hospital|Clinic|Name|Age|Sex|Gender|Rx|Sign|Patient|Address|Phone|Mobile|Email)/i,
-        /^\d{1,2}[\/\-]\d{1,2}[\/\-]\d{2,4}$/, // Dates
-        /^[A-Z]{2,3}\s*\d+$/, // Prescription numbers
-        /^(Take|Dose|Frequency|Duration|Before|After|With|Food|Meal)/i
-    ];
+export function parseStructuredMedicinesFromText(rawText) {
+  if (!rawText || typeof rawText !== 'string') return [];
 
-    // Split by newlines and clean
-    const lines = text.split(/\n|\r\n/)
-        .map(line => line.trim())
-        .filter(line => line.length > 2) // Minimum length
-        .filter(line => !headerPatterns.some(pattern => pattern.test(line))) // Filter headers
-        .filter(line => !/^\d+$/.test(line)) // Filter pure numbers
-        .filter(line => !/^[^\w\s]+$/.test(line)) // Filter pure symbols
-        .map(line => {
-            // Clean common OCR artifacts
-            return line
-                .replace(/\s+/g, ' ') // Normalize whitespace
-                .replace(/[|]/g, 'l') // Common OCR mistake
-                .replace(/[0]/g, 'o') // Sometimes 0 is O
-                .trim();
-        })
-        .filter(line => line.length > 2);
+  const lines = rawText
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+    .filter((line) => line.length >= 3);
 
-    // Extract potential medicine names (usually capitalized or have specific patterns)
-    const medicineCandidates = lines
-        .filter(line => {
-            // Medicine names often:
-            // - Start with capital letter
-            // - Have at least one letter
-            // - Are not all caps (unless short)
-            // - Don't contain common prescription keywords
-            const hasLetters = /[a-zA-Z]/.test(line);
-            const notAllNumbers = !/^\d+$/.test(line);
-            const notCommonWords = !/^(tablet|syrup|capsule|injection|cream|ointment|drops|gel|powder|suspension)$/i.test(line);
-            // Medicine names are typically 3-50 characters
-            const validLength = line.length >= 3 && line.length <= 50;
-            // Should have at least 2 letters (not just numbers and symbols)
-            const hasEnoughLetters = (line.match(/[a-zA-Z]/g) || []).length >= 2;
-            
-            return hasLetters && notAllNumbers && notCommonWords && validLength && hasEnoughLetters;
-        })
-        .map(line => {
-            // Further cleanup: remove trailing numbers that might be dosage
-            return line.replace(/\s+\d+\s*(mg|g|ml|tablet|tab|cap|capsule)?$/i, '').trim();
-        })
-        .filter((line, index, self) => self.indexOf(line) === index) // Remove duplicates
-        .slice(0, 15); // Return top 15 candidates for better matching
+  const items = [];
+  const seenNames = new Set();
 
-    return medicineCandidates;
+  for (const line of lines) {
+    if (HEADER_PATTERNS.some((p) => p.test(line))) continue;
+    if (/^\d+$/.test(line)) continue;
+    if (/^[^\w]+$/.test(line)) continue;
+    if (INSTRUCTION_ONLY_PATTERNS.some((p) => p.test(line)) && !STRENGTH_REGEX.test(line)) continue;
+
+    // Strip leading numbering like "1." or "Rx)"
+    let working = line.replace(/^(?:\d+[.)]\s*|[-*•]\s*|rx\s*[:.)-]?\s*)/i, '').trim();
+    if (working.length < 3) continue;
+
+    const strengthMatch = working.match(STRENGTH_REGEX);
+    const formMatch = working.match(FORM_REGEX);
+    const frequencyMatch = working.match(FREQUENCY_REGEX);
+    const durationMatch = working.match(DURATION_REGEX);
+
+    const strength = strengthMatch ? strengthMatch[1].replace(/\s+/g, '') : null;
+    const dosageForm = formMatch ? formMatch[1] : null;
+    const frequency = frequencyMatch ? frequencyMatch[1] : null;
+    const duration = durationMatch ? durationMatch[1] : null;
+
+    // Extract medicine name by removing trailing dosage/frequency/duration tokens carefully
+    let medicineName = working;
+    if (frequencyMatch && frequencyMatch.index !== undefined) {
+      medicineName = medicineName.slice(0, frequencyMatch.index).trim();
+    }
+    if (durationMatch && durationMatch.index !== undefined && durationMatch.index < medicineName.length) {
+      medicineName = medicineName.slice(0, durationMatch.index).trim();
+    }
+    // Remove leading dosage form prefix like "Tab. Paracetamol 500mg"
+    medicineName = medicineName.replace(/^(?:tab(?:let)?|cap(?:sule)?|syp|syrup|inj)\.?\s+/i, '').trim();
+    // Clean trailing punctuation
+    medicineName = medicineName.replace(/[,;:\-]+$/, '').trim();
+
+    const letterCount = (medicineName.match(/[a-zA-Z]/g) || []).length;
+    if (letterCount < 3 || medicineName.length > 80) continue;
+
+    const dedupKey = `${medicineName.toLowerCase()}|${(strength || '').toLowerCase()}`;
+    if (seenNames.has(dedupKey)) continue;
+    seenNames.add(dedupKey);
+
+    items.push({
+      rawLine: line,
+      name: medicineName,
+      strength,
+      dosageForm,
+      frequency,
+      duration,
+      instructions: [frequency, duration].filter(Boolean).join(', ') || null,
+    });
+  }
+
+  return items.slice(0, 20);
+}
+
+/**
+ * Backward-compatible helper returning array of parsed medicine name strings (with strength if present).
+ */
+export function parseMedicinesFromText(rawText) {
+  return parseStructuredMedicinesFromText(rawText).map((item) => item.name);
 }

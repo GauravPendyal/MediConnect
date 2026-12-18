@@ -1,59 +1,64 @@
 /// <reference types="vite/client" />
 import axios from 'axios';
 
-const API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:3001/api';
+function resolveApiBaseUrl(): string {
+  const configured = import.meta.env.VITE_API_URL?.trim();
+  if (configured) {
+    const cleaned = configured.replace(/\/+$/, '');
+    return cleaned.endsWith('/api') ? cleaned : `${cleaned}/api`;
+  }
+  if (import.meta.env.PROD) {
+    return '/api';
+  }
+  return 'http://localhost:3001/api';
+}
+
+export const API_BASE_URL = resolveApiBaseUrl();
+export const SERVER_BASE_URL = API_BASE_URL.replace(/\/api$/, '') || '';
 
 const api = axios.create({
   baseURL: API_BASE_URL,
   headers: {
     'Content-Type': 'application/json',
   },
-  timeout: 10000, // 10 second timeout
+  timeout: 15000,
 });
 
 // Add token to requests if available
-api.interceptors.request.use((config) => {
-  const token = localStorage.getItem('token');
-  if (token) {
-    config.headers.Authorization = `Bearer ${token}`;
-  }
-  return config;
-}, (error) => {
-  return Promise.reject(error);
-});
+api.interceptors.request.use(
+  (config) => {
+    const token = localStorage.getItem('token');
+    if (token) {
+      config.headers.Authorization = `Bearer ${token}`;
+    }
+    return config;
+  },
+  (error) => Promise.reject(error)
+);
 
-// Response interceptor for error handling
+// Response interceptor for network, auth, and server errors
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    // Handle network errors
     if (error.code === 'ECONNABORTED' || error.message === 'Network Error') {
-      console.error('Network error - is the server running?');
       return Promise.reject({
         ...error,
-        message: 'Cannot connect to server. Please check if the backend is running.',
-        isNetworkError: true
+        message: 'Cannot connect to server. Please check your connection and try again.',
+        isNetworkError: true,
       });
     }
-    
-    // Handle 401 - Unauthorized
+
     if (error.response?.status === 401) {
-      console.error('Unauthorized - token may be invalid or expired');
-      // Optionally clear token and redirect
-      localStorage.removeItem('token');
-      localStorage.removeItem('user');
+      const requestUrl = String(error.config?.url || '');
+      const isAuthAttempt =
+        requestUrl.includes('/auth/login') || requestUrl.includes('/auth/signup');
+      if (!isAuthAttempt && typeof window !== 'undefined') {
+        localStorage.removeItem('token');
+        localStorage.removeItem('user');
+        window.dispatchEvent(new CustomEvent('mediconnect:unauthorized'));
+      }
     }
-    
-    // Handle 403 - Forbidden
-    if (error.response?.status === 403) {
-      console.error('Forbidden - insufficient permissions');
-    }
-    
-    // Handle 500 - Server errors
-    if (error.response?.status >= 500) {
-      console.error('Server error:', error.response?.data);
-    }
-    
+
     return Promise.reject(error);
   }
 );
@@ -62,7 +67,7 @@ export interface SignupData {
   name: string;
   email: string;
   password: string;
-  role: 'patient' | 'doctor' | 'admin';
+  role: 'patient' | 'doctor';
   mobile?: string;
   gender?: string;
 }
@@ -105,30 +110,90 @@ export const authAPI = {
     return response.data;
   },
 
-  getPendingDoctors: async () => {
-    const response = await api.get('/auth/pending-doctors');
+  getMe: async (): Promise<AuthResponse> => {
+    const response = await api.get<AuthResponse>('/auth/me');
     return response.data;
   },
 
-  approveDoctor: async (doctorId: string) => {
-    const response = await api.post('/auth/approve-doctor', { doctorId });
+  logout: async (): Promise<void> => {
+    try {
+      await api.post('/auth/logout');
+    } catch {
+      // Clear local session even if server call fails
+    } finally {
+      localStorage.removeItem('token');
+      localStorage.removeItem('user');
+    }
+  },
+
+  forgotPassword: async (email: string, role?: string) => {
+    const response = await api.post('/auth/forgot-password', { email, role });
+    return response.data;
+  },
+
+  resetPassword: async (payload: {
+    token: string;
+    email: string;
+    newPassword: string;
+    role?: string;
+  }) => {
+    const response = await api.post('/auth/reset-password', payload);
+    return response.data;
+  },
+
+  changePassword: async (currentPassword: string, newPassword: string) => {
+    const response = await api.put('/auth/change-password', { currentPassword, newPassword });
+    if (response.data?.data?.token) {
+      localStorage.setItem('token', response.data.data.token);
+    }
     return response.data;
   },
 };
 
+export const paymentAPI = {
+  getConfig: async (): Promise<{
+    razorpayConfigured: boolean;
+    keyId: string | null;
+    mockPaymentsEnabled: boolean;
+    currency: string;
+  }> => {
+    const response = await api.get('/payment/config');
+    return response.data.data;
+  },
+
+  createOrder: async (
+    payload: {
+      purpose: 'appointment' | 'order';
+      doctorId?: string;
+      appointmentDate?: string;
+      appointmentTime?: string;
+      paymentType?: 'advance' | 'full';
+      paymentMethod?: 'upi' | 'card' | 'netbanking' | 'razorpay' | 'mock';
+      items?: Array<{ medicineId: string; quantity: number }>;
+    },
+    idempotencyKey?: string
+  ) => {
+    const response = await api.post('/payment/create-order', payload, {
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+    });
+    return response.data.data;
+  },
+
+  verifyPayment: async (payload: {
+    paymentRecordId?: string;
+    razorpay_order_id: string;
+    razorpay_payment_id: string;
+    razorpay_signature: string;
+    paymentMethod?: string;
+  }) => {
+    const response = await api.post('/payment/verify', payload);
+    return response.data.data;
+  },
+
+  simulateComplete: async (paymentRecordId: string) => {
+    const response = await api.post('/payment/simulate-complete', { paymentRecordId });
+    return response.data.data;
+  },
+};
+
 export default api;
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
