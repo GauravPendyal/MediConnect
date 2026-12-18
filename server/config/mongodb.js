@@ -6,7 +6,6 @@ const mongoOptions = {
   maxPoolSize: 20,
   serverSelectionTimeoutMS: 5000,
   socketTimeoutMS: 45000,
-  family: 4,
 };
 
 let client = null;
