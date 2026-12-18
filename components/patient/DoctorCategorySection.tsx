@@ -3,7 +3,8 @@ import { MedicalCard } from '../ui-kit/MedicalCard';
 import { MedicalButton } from '../ui-kit/MedicalButton';
 import { Stethoscope, Star, Clock, MapPin, Calendar, Check, Briefcase, DollarSign, Loader2, X, CreditCard, Smartphone, Building } from 'lucide-react';
 import { ImageWithFallback } from '../figma/ImageWithFallback';
-import { patientAPI, type Doctor, type Appointment } from '../../src/services/patientService';
+import { patientAPI, type Doctor } from '../../src/services/patientService';
+import { executeVerifiedPayment } from '../../utils/paymentFlow';
 
 // Local Doctor interface extending the imported one
 interface LocalDoctor extends Doctor {
@@ -65,26 +66,13 @@ export function DoctorCategorySection({ onNavigateToHome }: DoctorCategorySectio
 
     const fetchAvailableSlots = async (doctorId: string, date: string) => {
         if (!doctorId || !date) return;
-        
+
         setLoadingSlots(true);
-        setSelectedSlot(''); // Reset selected slot when fetching new slots
+        setSelectedSlot('');
         try {
-            const res = await fetch(`http://localhost:3001/api/patient/doctors/${doctorId}/slots?date=${date}`, {
-                headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
-            });
-            
-            if (!res.ok) {
-                throw new Error('Failed to fetch slots');
-            }
-            
-            const data = await res.json();
-            if (data.success) {
-                setAvailableSlots(data.data || []);
-            } else {
-                setAvailableSlots([]);
-            }
+            const slots = await patientAPI.getDoctorSlots(doctorId, date);
+            setAvailableSlots(slots);
         } catch (error) {
-            console.error('Failed to fetch slots', error);
             setAvailableSlots([]);
         } finally {
             setLoadingSlots(false);
@@ -107,90 +95,52 @@ export function DoctorCategorySection({ onNavigateToHome }: DoctorCategorySectio
     };
 
     const handlePayment = async () => {
-        if (!paymentMethod || !bookingDoctor) return;
-        
-        setIsProcessingPayment(true);
-        
-        try {
-            // Step 1: Simulate payment processing (in production, integrate Razorpay/Stripe)
-            await new Promise(resolve => setTimeout(resolve, 2000));
-            
-            // Step 2: Generate payment ID (in production, this comes from payment gateway)
-            const paymentId = `pay_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-            const transactionTime = new Date().toISOString();
-            
-            setPaymentSuccess(true);
-            setIsProcessingPayment(false);
-            
-            // Step 3: Create appointment with payment details
-            await createAppointmentWithPayment(paymentId, transactionTime);
-            
-        } catch (error) {
-            console.error('Payment error:', error);
-            setIsProcessingPayment(false);
-            alert('Payment failed. Please try again.');
-        }
-    };
+        if (!paymentMethod || !bookingDoctor || isProcessingPayment) return;
 
-    const createAppointmentWithPayment = async (paymentId: string, transactionTime: string) => {
+        setIsProcessingPayment(true);
         try {
-            // API call to create appointment with payment
-            const response = await fetch('http://localhost:3001/api/patient/appointments', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${localStorage.getItem('token')}`
-                },
-                body: JSON.stringify({
-                    doctorId: bookingDoctor?.id,
-                    date: selectedDate,
-                    time: selectedSlot,
-                    status: 'confirmed',
-                    paymentStatus: 'paid',
-                    paymentMethod: paymentMethod,
-                    paymentId: paymentId,
-                    transactionTime: transactionTime,
-                    notes: bookingNotes
-                })
+            const verified = await executeVerifiedPayment({
+                purpose: 'appointment',
+                doctorId: bookingDoctor.id,
+                appointmentDate: selectedDate,
+                appointmentTime: selectedSlot,
+                paymentMethod,
+                description: `Consultation with ${bookingDoctor.name}`,
             });
-            
-            const result = await response.json();
-            
-            if (result.success) {
-                // Show success message
-                setBookingSuccess(true);
-                
-                // Reset all states and redirect to home
-                setTimeout(() => {
-                    setBookingDoctor(null);
-                    setSelectedDate('');
-                    setSelectedSlot('');
-                    setAvailableSlots([]);
-                    setShowPayment(false);
-                    setPaymentMethod('');
-                    setPaymentSuccess(false);
-                    setBookingNotes('');
-                    
-                    // Redirect to patient home page
-                    if (onNavigateToHome) {
-                        onNavigateToHome();
-                    }
-                    
-                    // Refresh doctors list
-                    fetchDoctors(selectedCategory);
-                    
-                    // Hide success message after showing it
-                    setTimeout(() => {
-                        setBookingSuccess(false);
-                    }, 3000);
-                }, 2000);
-            } else {
-                throw new Error(result.message || 'Booking failed');
-            }
+
+            setPaymentSuccess(true);
+
+            await patientAPI.bookAppointment({
+                doctorId: bookingDoctor.id,
+                date: selectedDate,
+                time: selectedSlot,
+                paymentRecordId: verified.paymentRecordId,
+                paymentOrderId: verified.razorpayOrderId,
+                notes: bookingNotes,
+            });
+
+            setBookingSuccess(true);
+            setTimeout(() => {
+                setBookingDoctor(null);
+                setSelectedDate('');
+                setSelectedSlot('');
+                setAvailableSlots([]);
+                setShowPayment(false);
+                setPaymentMethod('');
+                setPaymentSuccess(false);
+                setBookingNotes('');
+
+                if (onNavigateToHome) {
+                    onNavigateToHome();
+                }
+                fetchDoctors(selectedCategory);
+                setTimeout(() => setBookingSuccess(false), 3000);
+            }, 1500);
         } catch (error: any) {
-            console.error('Booking error:', error);
-            alert(error.message || 'Failed to create appointment. Please contact support.');
+            alert(error.response?.data?.message || error.message || 'Payment or booking failed. Please try again.');
             setPaymentSuccess(false);
+        } finally {
+            setIsProcessingPayment(false);
         }
     };
 

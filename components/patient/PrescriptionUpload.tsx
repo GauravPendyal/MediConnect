@@ -3,7 +3,7 @@ import { MedicalCard } from '../ui-kit/MedicalCard';
 import { MedicalButton } from '../ui-kit/MedicalButton';
 import { Upload, Scan, FileText, Check, AlertCircle, Loader2, ShoppingCart } from 'lucide-react';
 import { ImageWithFallback } from '../figma/ImageWithFallback';
-import { searchAPI, marketplaceAPI, type Medicine } from '../../src/services/patientService';
+import { searchAPI, storeAPI, type Medicine } from '../../src/services/patientService';
 
 export function PrescriptionUpload() {
     const [image, setImage] = useState<string | null>(null);
@@ -30,86 +30,60 @@ export function PrescriptionUpload() {
         try {
             const uploadData = await searchAPI.uploadPrescription(image);
 
-            // Check if we got immediate results
-            if (uploadData && uploadData.status === 'processed') {
+            if (uploadData && (uploadData.status === 'pending_verification' || uploadData.status === 'processed')) {
                 setResult({
+                    id: uploadData.id,
+                    status: uploadData.status,
+                    requiresHumanVerification: uploadData.requiresHumanVerification,
                     extractedMedicines: uploadData.extractedMedicines || [],
+                    structuredMedicines: uploadData.structuredMedicines || [],
                     matches: uploadData.matches || [],
                     recommendations: uploadData.recommendations || null,
-                    text: uploadData.extractedText || ''
+                    text: uploadData.rawText || uploadData.extractedText || ''
                 });
                 setAnalyzing(false);
-            } else if (uploadData && uploadData.status === 'processing') {
-                // Poll for result (fallback for async processing)
+            } else if (uploadData && (uploadData.status === 'processing' || uploadData.status === 'failed')) {
                 const pollInterval = setInterval(async () => {
                     try {
-                        const result = await fetch(`http://localhost:3001/api/search/prescription/${uploadData.id}`, {
-                            headers: { 'Authorization': `Bearer ${localStorage.getItem('token')}` }
-                        });
-                        const data = await result.json();
-
-                        if (data.success && data.data.status === 'processed') {
+                        const polled = await searchAPI.getPrescriptionStatus(uploadData.id);
+                        if (polled.status === 'pending_verification' || polled.status === 'processed' || polled.status === 'verified') {
                             clearInterval(pollInterval);
                             setResult({
-                                extractedMedicines: data.data.extractedMedicines || [],
-                                matches: data.data.suggestions || [],
-                                text: data.data.extractedText || ''
+                                id: polled.id,
+                                status: polled.status,
+                                requiresHumanVerification: polled.requiresHumanVerification,
+                                extractedMedicines: polled.extractedMedicines || [],
+                                structuredMedicines: polled.structuredMedicines || [],
+                                matches: (polled as any).suggestions || polled.matches || [],
+                                text: polled.rawText || polled.extractedText || ''
                             });
                             setAnalyzing(false);
                         }
-                    } catch (e) {
-                        console.error('Polling error', e);
+                    } catch {
+                        // Retry on next interval
                     }
                 }, 2000);
 
-                // Timeout after 30s
                 setTimeout(() => {
                     clearInterval(pollInterval);
-                    if (analyzing) {
-                        setAnalyzing(false);
-                        alert('Analysis timed out. Please check notifications later.');
-                    }
+                    setAnalyzing(false);
                 }, 30000);
-            } else if (uploadData) {
-                setResult({
-                    extractedMedicines: uploadData.extractedMedicines || [],
-                    matches: uploadData.matches || [],
-                    recommendations: uploadData.recommendations || null,
-                    text: uploadData.extractedText || ''
-                });
-                setAnalyzing(false);
             } else {
                 setAnalyzing(false);
                 alert('Unexpected response from server. Please try again.');
             }
         } catch (error: any) {
-            console.error('Upload failed', error);
-            alert(error.response?.data?.message || error.message || 'Failed to analyze prescription. Please try again.');
+            alert(error.response?.data?.message || error.message || 'Failed to analyze prescription.');
             setAnalyzing(false);
         }
     };
 
     const handleBuyMedicine = async (medicine: Medicine) => {
         try {
-            // Add directly to cart
-            const res = await fetch('http://localhost:3001/api/store/cart', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${localStorage.getItem('token')}`
-                },
-                body: JSON.stringify({ medicineId: medicine.id, quantity: 1 })
-            });
-
-            const data = await res.json();
-            if (data.success) {
-                alert(`✅ ${medicine.name} added to cart!`);
-            } else {
-                alert(data.message || 'Failed to add to cart');
-            }
-        } catch (error) {
-            console.error('Add to cart failed', error);
-            alert('Failed to add to cart. Please try again.');
+            await storeAPI.setCartItemQuantity(medicine.id, 1);
+            alert(`${medicine.name} added to cart!`);
+        } catch (error: any) {
+            alert(error.response?.data?.message || 'Failed to add to cart. Please try again.');
         }
     };
 
@@ -170,6 +144,23 @@ export function PrescriptionUpload() {
                             <h3 className="font-bold text-lg mb-4 flex items-center gap-2">
                                 <FileText className="w-5 h-5 text-[#3F53D9]" /> Analysis Result
                             </h3>
+
+                            {result.requiresHumanVerification && (
+                                <div className="mb-4 p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-800 text-xs">
+                                    <strong>Human Verification Required:</strong> Please review the raw OCR output below. Prescription-required medicines cannot be purchased until a doctor or pharmacist verifies this prescription (ID: <span className="font-mono">{result.id}</span>).
+                                </div>
+                            )}
+
+                            {result.text && (
+                                <div className="mb-4">
+                                    <h4 className="text-xs font-bold text-[#6E6E6E] uppercase mb-1">
+                                        Raw OCR Output (Verify Carefully)
+                                    </h4>
+                                    <pre className="p-3 bg-gray-50 border border-gray-200 rounded-lg text-xs text-gray-800 whitespace-pre-wrap max-h-40 overflow-y-auto font-mono">
+                                        {result.text}
+                                    </pre>
+                                </div>
+                            )}
 
                             <div className="space-y-4">
                                 {result.extractedMedicines && result.extractedMedicines.length > 0 && (

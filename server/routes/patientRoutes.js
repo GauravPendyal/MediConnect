@@ -4,68 +4,72 @@
 
 import express from 'express';
 import {
-    getAllDoctors,
-    bookAppointment,
-    getPatientAppointments,
-    getPatientNotifications,
-    markPatientNotificationAsRead,
-    markAllPatientNotificationsAsRead,
-    updatePatientProfile,
-    changePassword,
-    cancelPatientAppointment,
-    reschedulePatientAppointment,
-    getPatientMedicalRecords,
-    getPatientProfile,
-    exportMedicalRecords
+  getAllDoctors,
+  bookAppointment,
+  getPatientAppointments,
+  getPatientNotifications,
+  markPatientNotificationAsRead,
+  markAllPatientNotificationsAsRead,
+  updatePatientProfile,
+  changePassword,
+  cancelPatientAppointment,
+  reschedulePatientAppointment,
+  getPatientMedicalRecords,
+  getPatientProfile,
+  exportMedicalRecords,
 } from '../controllers/patientController.js';
 import { getAvailableSlots } from '../controllers/doctorController.js';
 import { authenticateToken, requireRole } from '../middleware/authMiddleware.js';
+import { validateBody, validateParamId } from '../middleware/validate.js';
+import {
+  bookAppointmentSchema,
+  rescheduleAppointmentSchema,
+  cancelAppointmentSchema,
+  changePasswordSchema,
+} from '../validation/schemas.js';
 
 const router = express.Router();
 
-// Public route for browsing doctors (no authentication required)
-// This must be defined BEFORE the authenticateToken middleware
-console.log('📋 Registering public doctors route: GET /doctors/public');
-router.get('/doctors/public', async (req, res, next) => {
-    try {
-        console.log('✅ Public doctors endpoint accessed:', {
-            url: req.originalUrl,
-            method: req.method,
-            query: req.query,
-            timestamp: new Date().toISOString()
-        });
-        await getAllDoctors(req, res);
-    } catch (error) {
-        console.error('❌ Error in public doctors endpoint:', error);
-        next(error);
-    }
-});
+// Public route for browsing active doctors
+router.get('/doctors/public', getAllDoctors);
 
-// All other routes require authentication
+// All remaining routes require authentication
 router.use(authenticateToken);
 
-// Doctor browsing (for authenticated users)
+// Doctor browsing & slots
 router.get('/doctors', getAllDoctors);
-router.get('/doctors/:id/slots', getAvailableSlots);
+router.get('/doctors/:id/slots', validateParamId('id'), getAvailableSlots);
 
-// Appointments (with 50% advance payment)
+// Appointments (verified payment + atomic slot locking)
 router.get('/appointments', requireRole('patient'), getPatientAppointments);
-router.post('/appointments', requireRole('patient'), bookAppointment);
-router.put('/appointments/:id/cancel', requireRole('patient'), cancelPatientAppointment);
-router.put('/appointments/:id/reschedule', requireRole('patient'), reschedulePatientAppointment);
+router.post('/appointments', requireRole('patient'), validateBody(bookAppointmentSchema), bookAppointment);
+router.put(
+  '/appointments/:id/cancel',
+  requireRole('patient'),
+  validateParamId('id'),
+  validateBody(cancelAppointmentSchema),
+  cancelPatientAppointment
+);
+router.put(
+  '/appointments/:id/reschedule',
+  requireRole('patient'),
+  validateParamId('id'),
+  validateBody(rescheduleAppointmentSchema),
+  reschedulePatientAppointment
+);
 
 // Medical Records
 router.get('/medical-records', requireRole('patient'), getPatientMedicalRecords);
 router.get('/medical-records/export', requireRole('patient'), exportMedicalRecords);
 
-// Notifications
+// Notifications (ownership enforced in controller & model)
 router.get('/notifications', requireRole('patient'), getPatientNotifications);
-router.put('/notifications/:id/read', requireRole('patient'), markPatientNotificationAsRead);
 router.put('/notifications/read-all', requireRole('patient'), markAllPatientNotificationsAsRead);
+router.put('/notifications/:id/read', requireRole('patient'), validateParamId('id'), markPatientNotificationAsRead);
 
 // Profile
 router.get('/profile', requireRole('patient'), getPatientProfile);
 router.put('/profile', requireRole('patient'), updatePatientProfile);
-router.put('/password', requireRole('patient'), changePassword);
+router.put('/password', requireRole('patient'), validateBody(changePasswordSchema), changePassword);
 
 export default router;

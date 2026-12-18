@@ -48,8 +48,6 @@ export function LoginPage({ onNavigate, onAuthSuccess }: LoginPageProps) {
   const [showPassword, setShowPassword] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [globalMessage, setGlobalMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
-  const [isOAuthLoading, setIsOAuthLoading] = useState<string | null>(null);
-  const [showOAuthModal, setShowOAuthModal] = useState<{ provider: 'google' | 'microsoft'; email: string } | null>(null);
   const [showForgotPassword, setShowForgotPassword] = useState(false);
   const [forgotPasswordEmail, setForgotPasswordEmail] = useState('');
   const [forgotPasswordRole, setForgotPasswordRole] = useState<UserRole>('patient');
@@ -57,12 +55,18 @@ export function LoginPage({ onNavigate, onAuthSuccess }: LoginPageProps) {
   const [resetSent, setResetSent] = useState(false);
 
   const roles = useMemo(
-    () => [
-      { id: 'patient' as const, label: 'Patient', icon: UserRound, description: 'Personal health hub' },
-      { id: 'doctor' as const, label: 'Doctor', icon: Stethoscope, description: 'Clinical workspace' },
-      { id: 'admin' as const, label: 'Admin', icon: ShieldCheck, description: 'System controls' }
-    ],
-    []
+    () =>
+      isNewUser
+        ? [
+            { id: 'patient' as const, label: 'Patient', icon: UserRound, description: 'Personal health hub' },
+            { id: 'doctor' as const, label: 'Doctor', icon: Stethoscope, description: 'Clinical workspace' },
+          ]
+        : [
+            { id: 'patient' as const, label: 'Patient', icon: UserRound, description: 'Personal health hub' },
+            { id: 'doctor' as const, label: 'Doctor', icon: Stethoscope, description: 'Clinical workspace' },
+            { id: 'admin' as const, label: 'Admin', icon: ShieldCheck, description: 'System controls' },
+          ],
+    [isNewUser]
   );
 
   type FormField = keyof typeof formData;
@@ -104,6 +108,12 @@ export function LoginPage({ onNavigate, onAuthSuccess }: LoginPageProps) {
     }
 
     if (isNewUser) {
+      if (selectedRole === 'admin') {
+        nextErrors.role = 'Admin accounts cannot be self-registered';
+      }
+      if (!formData.password || formData.password.length < 8 || !/[A-Z]/.test(formData.password) || !/[a-z]/.test(formData.password) || !/\d/.test(formData.password)) {
+        nextErrors.password = 'Password must be 8+ chars with uppercase, lowercase, and a number';
+      }
       if (!formData.name.trim()) {
         nextErrors.name = 'Full name is required';
       }
@@ -142,12 +152,17 @@ export function LoginPage({ onNavigate, onAuthSuccess }: LoginPageProps) {
 
     try {
       if (isNewUser) {
+        if (selectedRole === 'admin') {
+          setGlobalMessage({ type: 'error', text: 'Public registration is only available for Patient and Doctor accounts.' });
+          setIsSubmitting(false);
+          return;
+        }
         // Signup flow
         const response = await authAPI.signup({
           name: formData.name,
           email: formData.email,
           password: formData.password,
-          role: selectedRole,
+          role: selectedRole as 'patient' | 'doctor',
           mobile: formData.mobile || undefined,
           gender: formData.gender || undefined,
         });
@@ -225,90 +240,6 @@ export function LoginPage({ onNavigate, onAuthSuccess }: LoginPageProps) {
       }
     } finally {
       setIsSubmitting(false);
-    }
-  };
-
-  const handleOAuthLogin = async (provider: 'google' | 'microsoft') => {
-    setIsOAuthLoading(provider);
-    setGlobalMessage(null);
-    
-    // Open modal to enter email (simulating OAuth flow)
-    setShowOAuthModal({ provider, email: '' });
-    setIsOAuthLoading(null);
-  };
-
-  const handleOAuthSubmit = async () => {
-    if (!showOAuthModal) return;
-
-    const { provider, email } = showOAuthModal;
-    const providerName = provider === 'google' ? 'Google' : 'Microsoft';
-
-    if (!email || !email.includes('@')) {
-      setGlobalMessage({
-        type: 'error',
-        text: 'Please enter a valid email address.'
-      });
-      return;
-    }
-
-    try {
-      setIsOAuthLoading(provider);
-      setGlobalMessage(null);
-
-      // Extract name from email
-      const name = email.split('@')[0].replace(/[._]/g, ' ').replace(/\b\w/g, l => l.toUpperCase());
-
-      // Try to create account with OAuth email
-      try {
-        const response = await authAPI.signup({
-          name,
-          email,
-          password: `oauth_${provider}_${Date.now()}`, // Unique password for OAuth users
-          role: selectedRole,
-          mobile: '',
-          gender: ''
-        });
-
-        if (response.success && response.data) {
-          if (response.data.status === 'pending_approval') {
-            setGlobalMessage({
-              type: 'success',
-              text: `Account created with ${providerName}! Your doctor account is awaiting admin approval.`
-            });
-            setShowOAuthModal(null);
-            setIsOAuthLoading(null);
-            return;
-          }
-
-          // Successfully created and logged in
-          onAuthSuccess(selectedRole, {
-            userId: response.data.userId || response.data.id,
-            name: response.data.name || name,
-            email,
-            role: selectedRole,
-          });
-          setShowOAuthModal(null);
-        }
-      } catch (error: any) {
-        if (error.response?.status === 409 || error.response?.data?.message?.includes('already exists')) {
-          setGlobalMessage({
-            type: 'error',
-            text: `An account with this ${providerName} email already exists. Please use email/password login.`
-          });
-        } else {
-          setGlobalMessage({
-            type: 'error',
-            text: error.response?.data?.message || 'Failed to create account. Please try again.'
-          });
-        }
-      }
-    } catch (error: any) {
-      setGlobalMessage({
-        type: 'error',
-        text: error.message || `Failed to sign in with ${providerName}. Please try again.`
-      });
-    } finally {
-      setIsOAuthLoading(null);
     }
   };
 
@@ -392,7 +323,15 @@ export function LoginPage({ onNavigate, onAuthSuccess }: LoginPageProps) {
                     </span>
                     <button
                       type="button"
-                      onClick={() => setIsNewUser((prev) => !prev)}
+                      onClick={() => {
+                        setIsNewUser((prev) => {
+                          const next = !prev;
+                          if (next && selectedRole === 'admin') {
+                            setSelectedRole('patient');
+                          }
+                          return next;
+                        });
+                      }}
                       className="text-[#3F53D9] font-medium hover:underline"
                     >
                       {isNewUser ? 'Sign in' : 'Create account'}
@@ -616,133 +555,14 @@ export function LoginPage({ onNavigate, onAuthSuccess }: LoginPageProps) {
                   </p>
                 </form>
 
-                <div className="relative">
-                  <div className="absolute inset-0 flex items-center">
-                    <div className="w-full border-t border-[#E5E5E5]"></div>
-                  </div>
-                  <div className="relative flex justify-center text-sm">
-                    <span className="px-4 bg-white text-[#6E6E6E]">Or continue with</span>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-4">
-                  {[
-                    { label: 'Google', accent: '#EA4335', provider: 'google' },
-                    { label: 'Microsoft', accent: '#0078D4', provider: 'microsoft' }
-                  ].map((provider) => (
-                    <button
-                      key={provider.label}
-                      type="button"
-                      onClick={() => handleOAuthLogin(provider.provider)}
-                      disabled={isOAuthLoading !== null}
-                      className="rounded-2xl border border-[#E5E5E5] bg-white py-3 font-semibold text-[#333333] shadow-sm hover:-translate-y-0.5 hover:shadow-lg transition-all duration-200 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#C3C9FF] disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:translate-y-0"
-                    >
-                      <span className="flex flex-col items-center gap-1 text-sm">
-                        {isOAuthLoading === provider.provider ? (
-                          <>
-                            <Loader2 className="w-5 h-5 animate-spin" style={{ color: provider.accent }} />
-                            <span className="text-xs">Connecting...</span>
-                          </>
-                        ) : (
-                          <>
-                            <span className="text-base">{provider.label}</span>
-                            <span
-                              className="block h-1 w-10 rounded-full"
-                              style={{ backgroundColor: provider.accent }}
-                            ></span>
-                          </>
-                        )}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-
                 <p className="text-center text-sm text-[#6E6E6E]">
-                  © 2025 Medi-Connect Healthcare System
+                  © 2026 MediConnect Healthcare System
                 </p>
               </div>
             </div>
           </MedicalCard>
         </div>
       </div>
-
-      {/* OAuth Email Modal */}
-      {showOAuthModal && (
-        <div 
-          className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 flex items-center justify-center p-4"
-          onClick={() => setShowOAuthModal(null)}
-        >
-          <MedicalCard
-            variant="filled"
-            className="w-full max-w-md glass-strong shadow-2xl"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <h3 className="text-xl font-semibold text-black">
-                  Sign in with {showOAuthModal.provider === 'google' ? 'Google' : 'Microsoft'}
-                </h3>
-                <button
-                  onClick={() => setShowOAuthModal(null)}
-                  className="text-black/60 hover:text-black transition-colors p-2 hover:bg-[#E8EAFF] rounded-lg"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-              </div>
-
-              <p className="text-black/70 text-sm">
-                Enter your {showOAuthModal.provider === 'google' ? 'Google' : 'Microsoft'} email to continue.
-              </p>
-
-              <div>
-                <label className="block text-sm font-medium text-black mb-2">
-                  Email Address
-                </label>
-                <input
-                  type="email"
-                  value={showOAuthModal.email}
-                  onChange={(e) => setShowOAuthModal({ ...showOAuthModal, email: e.target.value })}
-                  placeholder={`your.email@${showOAuthModal.provider === 'google' ? 'gmail.com' : 'outlook.com'}`}
-                  className="w-full px-4 py-3 rounded-xl border border-[#E5E5E5] bg-white text-black focus:outline-none focus:ring-2 focus:ring-[#3F53D9] focus:border-transparent"
-                  autoFocus
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      handleOAuthSubmit();
-                    }
-                  }}
-                />
-              </div>
-
-              <div className="flex gap-3 pt-2">
-                <MedicalButton
-                  variant="primary"
-                  size="md"
-                  onClick={handleOAuthSubmit}
-                  disabled={isOAuthLoading !== null || !showOAuthModal.email}
-                  className="flex-1"
-                >
-                  {isOAuthLoading ? (
-                    <>
-                      <Loader2 className="w-4 h-4 mr-2 animate-spin" />
-                      Connecting...
-                    </>
-                  ) : (
-                    'Continue'
-                  )}
-                </MedicalButton>
-                <MedicalButton
-                  variant="outlined"
-                  size="md"
-                  onClick={() => setShowOAuthModal(null)}
-                  disabled={isOAuthLoading !== null}
-                >
-                  Cancel
-                </MedicalButton>
-              </div>
-            </div>
-          </MedicalCard>
-        </div>
-      )}
 
       {/* Forgot Password Modal */}
       {showForgotPassword && (
@@ -815,19 +635,10 @@ export function LoginPage({ onNavigate, onAuthSuccess }: LoginPageProps) {
                         setGlobalMessage(null);
 
                         try {
-                          const apiUrl = import.meta.env.VITE_API_URL || 'http://localhost:3001';
-                          const res = await fetch(`${apiUrl}/api/auth/forgot-password`, {
-                            method: 'POST',
-                            headers: {
-                              'Content-Type': 'application/json',
-                            },
-                            body: JSON.stringify({
-                              email: forgotPasswordEmail,
-                              role: forgotPasswordRole
-                            })
-                          });
-
-                          const data = await res.json();
+                          const data = await authAPI.forgotPassword(
+                            forgotPasswordEmail,
+                            forgotPasswordRole
+                          );
 
                           if (data.success) {
                             setResetSent(true);
@@ -836,10 +647,9 @@ export function LoginPage({ onNavigate, onAuthSuccess }: LoginPageProps) {
                             setGlobalMessage({ type: 'error', text: data.message || 'Failed to send reset email' });
                           }
                         } catch (error: any) {
-                          console.error('Forgot password error:', error);
-                          setGlobalMessage({ 
-                            type: 'error', 
-                            text: 'Failed to send reset email. Please try again.' 
+                          setGlobalMessage({
+                            type: 'error',
+                            text: error.response?.data?.message || 'Failed to send reset email. Please try again.'
                           });
                         } finally {
                           setIsSendingReset(false);

@@ -1,277 +1,182 @@
 /**
  * Appointment Helper Utilities
- * Reusable functions for appointment operations
+ * Canonical time normalization, timezone-safe parsing, and validation.
  */
 
-import { 
-  checkSlotAvailability, 
-  getNextAvailableSlots 
-} from '../models/appointmentModel.js';
+export const VALID_APPOINTMENT_STATUSES = [
+  'pending',
+  'confirmed',
+  'scheduled',
+  'rescheduled',
+  'completed',
+  'cancelled',
+  'no-show',
+  'missed',
+];
 
-/**
- * Format time to 24-hour format (HH:MM)
- * @param {string} time - Time in any format
- * @returns {string} Time in HH:MM format
- */
-export function formatTime24Hour(time) {
-  if (!time) return '';
-  
-  // If already in HH:MM format, return as is
-  if (/^\d{2}:\d{2}$/.test(time)) {
-    return time;
-  }
-  
-  // Convert from 12-hour to 24-hour format
-  const match = time.match(/(\d{1,2}):(\d{2})\s*(AM|PM)/i);
-  if (match) {
-    let hours = parseInt(match[1]);
-    const minutes = match[2];
-    const period = match[3].toUpperCase();
-    
-    if (period === 'PM' && hours !== 12) {
-      hours += 12;
-    } else if (period === 'AM' && hours === 12) {
-      hours = 0;
-    }
-    
-    return `${String(hours).padStart(2, '0')}:${minutes}`;
-  }
-  
-  return time;
+export const ACTIVE_SLOT_STATUSES = ['pending', 'confirmed', 'scheduled', 'rescheduled'];
+
+export const APPOINTMENT_TRANSITIONS = {
+  pending: ['confirmed', 'scheduled', 'cancelled'],
+  confirmed: ['scheduled', 'rescheduled', 'completed', 'cancelled', 'no-show', 'missed'],
+  scheduled: ['rescheduled', 'completed', 'cancelled', 'no-show', 'missed'],
+  rescheduled: ['confirmed', 'scheduled', 'completed', 'cancelled', 'no-show', 'missed'],
+  completed: [],
+  cancelled: [],
+  'no-show': [],
+  missed: [],
+};
+
+export function canTransitionAppointmentStatus(currentStatus, nextStatus) {
+  if (!currentStatus || !nextStatus) return false;
+  if (currentStatus === nextStatus) return true;
+  const allowed = APPOINTMENT_TRANSITIONS[currentStatus] || [];
+  return allowed.includes(nextStatus);
 }
 
 /**
- * Format time to 12-hour format (HH:MM AM/PM)
- * @param {string} time - Time in HH:MM format
- * @returns {string} Time in 12-hour format
+ * Normalize time strings like "9:00 AM", "02:30 PM", or "14:30" into canonical 24-hour "HH:MM".
  */
+export function formatTime24Hour(time) {
+  if (!time || typeof time !== 'string') return '';
+  const trimmed = time.trim();
+
+  const match24 = trimmed.match(/^([01]?\d|2[0-3]):([0-5]\d)$/);
+  if (match24) {
+    return `${String(Number(match24[1])).padStart(2, '0')}:${match24[2]}`;
+  }
+
+  const match12 = trimmed.match(/^(\d{1,2}):([0-5]\d)\s*(AM|PM)$/i);
+  if (match12) {
+    let hours = parseInt(match12[1], 10);
+    const minutes = match12[2];
+    const period = match12[3].toUpperCase();
+    if (hours < 1 || hours > 12) return '';
+    if (period === 'PM' && hours !== 12) hours += 12;
+    if (period === 'AM' && hours === 12) hours = 0;
+    return `${String(hours).padStart(2, '0')}:${minutes}`;
+  }
+
+  return '';
+}
+
 export function formatTime12Hour(time) {
-  if (!time) return '';
-  
-  const [hours, minutes] = time.split(':').map(Number);
+  const canonical = formatTime24Hour(time);
+  if (!canonical) return '';
+  const [hours, minutes] = canonical.split(':').map(Number);
   const period = hours >= 12 ? 'PM' : 'AM';
   const displayHours = hours % 12 || 12;
-  
   return `${displayHours}:${String(minutes).padStart(2, '0')} ${period}`;
 }
 
-/**
- * Validate date format (YYYY-MM-DD)
- * @param {string} date - Date string
- * @returns {boolean} True if valid
- */
 export function isValidDate(date) {
-  if (!date) return false;
-  const regex = /^\d{4}-\d{2}-\d{2}$/;
-  if (!regex.test(date)) return false;
-  
-  const d = new Date(date);
-  return d instanceof Date && !isNaN(d);
+  if (!date || typeof date !== 'string') return false;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date.trim())) return false;
+  const [y, m, d] = date.trim().split('-').map(Number);
+  const parsed = new Date(Date.UTC(y, m - 1, d));
+  return (
+    parsed.getUTCFullYear() === y &&
+    parsed.getUTCMonth() === m - 1 &&
+    parsed.getUTCDate() === d
+  );
 }
 
-/**
- * Validate time format (HH:MM)
- * @param {string} time - Time string
- * @returns {boolean} True if valid
- */
 export function isValidTime(time) {
-  if (!time) return false;
-  const regex = /^\d{2}:\d{2}$/;
-  return regex.test(time);
+  return Boolean(formatTime24Hour(time));
 }
 
 /**
- * Check if appointment is in the past
- * @param {string} date - Date (YYYY-MM-DD)
- * @param {string} time - Time (HH:MM)
- * @returns {boolean} True if in the past
+ * Convert YYYY-MM-DD + HH:MM + optional client timezone offset (Date.getTimezoneOffset() minutes)
+ * to an exact UTC Date object.
  */
-export function isAppointmentInPast(date, time) {
-  const appointmentDateTime = new Date(`${date}T${time}:00`);
-  return appointmentDateTime < new Date();
+export function buildAppointmentUtcDate(date, time24, timezoneOffsetMinutes = null) {
+  const canonical = formatTime24Hour(time24);
+  if (!isValidDate(date) || !canonical) return null;
+  const [year, month, day] = date.split('-').map(Number);
+  const [hour, minute] = canonical.split(':').map(Number);
+
+  if (typeof timezoneOffsetMinutes === 'number' && Number.isFinite(timezoneOffsetMinutes)) {
+    const utcMs = Date.UTC(year, month - 1, day, hour, minute, 0, 0) + timezoneOffsetMinutes * 60 * 1000;
+    return new Date(utcMs);
+  }
+
+  // Fallback to local server time if timezone offset wasn't passed
+  return new Date(year, month - 1, day, hour, minute, 0, 0);
 }
 
-/**
- * Check if date is a weekend
- * @param {string} date - Date (YYYY-MM-DD)
- * @returns {boolean} True if weekend
- */
-export function isWeekend(date) {
-  const d = new Date(date);
-  const day = d.getDay();
-  return day === 0 || day === 6; // Sunday = 0, Saturday = 6
+export function isAppointmentInPast(date, time, timezoneOffsetMinutes = null, now = new Date()) {
+  const utcDate = buildAppointmentUtcDate(date, time, timezoneOffsetMinutes);
+  if (!utcDate) return true;
+  return utcDate.getTime() <= now.getTime();
 }
 
-/**
- * Get day of week name
- * @param {string} date - Date (YYYY-MM-DD)
- * @returns {string} Day name (e.g., 'Monday')
- */
-export function getDayName(date) {
-  const days = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
-  const d = new Date(date);
-  return days[d.getDay()];
-}
-
-/**
- * Check if time is within working hours
- * @param {string} time - Time (HH:MM)
- * @param {number} startHour - Start hour (default 9)
- * @param {number} endHour - End hour (default 17)
- * @returns {boolean} True if within working hours
- */
 export function isWithinWorkingHours(time, startHour = 9, endHour = 17) {
-  const [hours] = time.split(':').map(Number);
-  return hours >= startHour && hours < endHour;
+  const canonical = formatTime24Hour(time);
+  if (!canonical) return false;
+  const [hours, minutes] = canonical.split(':').map(Number);
+  const totalMinutes = hours * 60 + minutes;
+  return totalMinutes >= startHour * 60 && totalMinutes < endHour * 60;
 }
 
-/**
- * Validate appointment booking request
- * @param {Object} data - Appointment data
- * @returns {Object} { valid: boolean, errors: string[] }
- */
 export function validateAppointmentData(data) {
   const errors = [];
-  
+
   if (!data.doctorId) {
     errors.push('Doctor ID is required');
   }
-  
-  if (!data.patientId) {
-    errors.push('Patient ID is required');
+  if (!data.date || !isValidDate(data.date)) {
+    errors.push('Valid date (YYYY-MM-DD) is required');
   }
-  
-  if (!data.date) {
-    errors.push('Date is required');
-  } else if (!isValidDate(data.date)) {
-    errors.push('Invalid date format. Use YYYY-MM-DD');
-  } else if (isAppointmentInPast(data.date, data.time || '00:00')) {
-    errors.push('Cannot book appointments in the past');
+  const canonicalTime = formatTime24Hour(data.time);
+  if (!canonicalTime) {
+    errors.push('Valid time (HH:MM or HH:MM AM/PM) is required');
+  } else if (!isWithinWorkingHours(canonicalTime)) {
+    errors.push('Appointment time must be within working hours (09:00 - 17:00)');
   }
-  
-  if (!data.time) {
-    errors.push('Time is required');
-  } else if (!isValidTime(data.time)) {
-    errors.push('Invalid time format. Use HH:MM');
-  } else if (!isWithinWorkingHours(data.time)) {
-    errors.push('Time must be within working hours (9 AM - 5 PM)');
+
+  if (isValidDate(data.date) && canonicalTime) {
+    if (isAppointmentInPast(data.date, canonicalTime, data.timezoneOffsetMinutes)) {
+      errors.push('Cannot book or reschedule appointments in the past');
+    }
   }
-  
+
   return {
     valid: errors.length === 0,
-    errors
+    errors,
+    canonicalTime,
   };
 }
 
-/**
- * Get booking status message
- * @param {string} status - Appointment status
- * @returns {string} Human-readable status message
- */
-export function getStatusMessage(status) {
-  const messages = {
-    'booked': 'Appointment confirmed',
-    'scheduled': 'Appointment scheduled',
-    'completed': 'Appointment completed',
-    'cancelled': 'Appointment cancelled',
-    'rescheduled': 'Appointment rescheduled',
-    'no-show': 'Patient did not show up',
-    'pending': 'Appointment pending confirmation'
-  };
-  
-  return messages[status] || 'Unknown status';
-}
-
-/**
- * Calculate appointment duration
- * @param {string} startTime - Start time (HH:MM)
- * @param {number} durationMinutes - Duration in minutes (default 30)
- * @returns {string} End time (HH:MM)
- */
-export function calculateEndTime(startTime, durationMinutes = 30) {
-  const [hours, minutes] = startTime.split(':').map(Number);
-  const totalMinutes = hours * 60 + minutes + durationMinutes;
-  const endHours = Math.floor(totalMinutes / 60);
-  const endMinutes = totalMinutes % 60;
-  
-  return `${String(endHours).padStart(2, '0')}:${String(endMinutes).padStart(2, '0')}`;
-}
-
-/**
- * Get time slots for a day
- * @param {string} startTime - Start time (HH:MM)
- * @param {string} endTime - End time (HH:MM)
- * @param {number} interval - Interval in minutes
- * @returns {Array<string>} Array of time slots
- */
 export function generateTimeSlots(startTime = '09:00', endTime = '17:00', interval = 30) {
   const slots = [];
   const [startHours, startMinutes] = startTime.split(':').map(Number);
   const [endHours, endMinutes] = endTime.split(':').map(Number);
-  
+
   let currentMinutes = startHours * 60 + startMinutes;
   const endTotalMinutes = endHours * 60 + endMinutes;
-  
+
   while (currentMinutes < endTotalMinutes) {
     const hours = Math.floor(currentMinutes / 60);
     const minutes = currentMinutes % 60;
     slots.push(`${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}`);
     currentMinutes += interval;
   }
-  
+
   return slots;
 }
 
-/**
- * Check and get booking details with conflict handling
- * @param {string} doctorId - Doctor ID
- * @param {string} date - Date (YYYY-MM-DD)
- * @param {string} time - Time (HH:MM)
- * @returns {Promise<Object>} Booking details with conflict info
- */
-export async function getBookingDetails(doctorId, date, time) {
-  const validation = validateAppointmentData({ doctorId, date, time, patientId: 'temp' });
-  
-  if (!validation.valid) {
-    return {
-      canBook: false,
-      errors: validation.errors
-    };
-  }
-  
-  const { available, conflict } = await checkSlotAvailability(doctorId, date, time);
-  
-  if (!available) {
-    const suggestions = await getNextAvailableSlots(doctorId, date, time, 3);
-    
-    return {
-      canBook: false,
-      conflict: true,
-      conflictDetails: conflict,
-      suggestions,
-      message: 'Time slot already booked. Please choose another time.'
-    };
-  }
-  
-  return {
-    canBook: true,
-    available: true,
-    message: 'Time slot is available'
-  };
-}
-
 export default {
+  VALID_APPOINTMENT_STATUSES,
+  ACTIVE_SLOT_STATUSES,
+  APPOINTMENT_TRANSITIONS,
+  canTransitionAppointmentStatus,
   formatTime24Hour,
   formatTime12Hour,
   isValidDate,
   isValidTime,
+  buildAppointmentUtcDate,
   isAppointmentInPast,
-  isWeekend,
-  getDayName,
   isWithinWorkingHours,
   validateAppointmentData,
-  getStatusMessage,
-  calculateEndTime,
   generateTimeSlots,
-  getBookingDetails
 };

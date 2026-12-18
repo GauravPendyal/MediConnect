@@ -417,7 +417,17 @@ async function seedMedicines() {
             if (exists) {
                 console.log(`Medicine ${med.name} already exists. Updating image...`);
                 medicineId = exists.id;
-                
+
+                // Legacy records may lack the string `id` field. Backfill it so the
+                // cart/order features can reference medicines consistently.
+                if (!medicineId) {
+                    medicineId = `med_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+                    await collection.updateOne(
+                        { _id: exists._id },
+                        { $set: { id: medicineId, updatedAt: new Date().toISOString() } }
+                    );
+                }
+
                 // Update image if it exists
                 await collection.updateOne(
                     { id: medicineId },

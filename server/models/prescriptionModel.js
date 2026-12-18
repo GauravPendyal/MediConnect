@@ -1,147 +1,133 @@
 /**
  * Prescription Model
- * Stores prescription information created by doctors
+ * Stores doctor-issued and OCR-uploaded prescriptions with status, expiry, and ownership.
  */
 
+import crypto from 'crypto';
 import { getDB } from '../config/mongodb.js';
 
-/**
- * Get prescriptions collection
- */
 export function getPrescriptionsCollection() {
-  const db = getDB();
-  return db.collection('prescriptions');
+  return getDB().collection('prescriptions');
 }
 
-/**
- * Create a new prescription
- * @param {Object} prescriptionData - Prescription data
- * @returns {Promise<Object>} Created prescription
- */
-export async function createPrescription(prescriptionData) {
-  const collection = getPrescriptionsCollection();
-  
-  // Enhanced medicine structure with timing
-  const medicines = (prescriptionData.medicines || []).map(med => ({
-    name: med.name,
+function normalizeMedicineEntry(med) {
+  return {
+    name: String(med.name || '').trim(),
     dosage: med.dosage || '',
     duration: med.duration || '',
     instructions: med.instructions || '',
     timing: {
-      morning: med.timing?.morning || false,
-      afternoon: med.timing?.afternoon || false,
-      night: med.timing?.night || false
+      morning: Boolean(med.timing?.morning),
+      afternoon: Boolean(med.timing?.afternoon),
+      night: Boolean(med.timing?.night),
     },
-    frequency: med.frequency || ''
-  }));
-  
-  const prescription = {
-    _id: `pres_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
-    id: `pres_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`, // For compatibility
-    appointmentId: prescriptionData.appointmentId,
-    doctorId: prescriptionData.doctorId,
-    patientId: prescriptionData.patientId,
-    medicines: medicines,
-    diagnosis: prescriptionData.diagnosis || "",
-    notes: prescriptionData.notes || null,
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString()
+    frequency: med.frequency || '',
   };
-  
+}
+
+/**
+ * Create a new prescription.
+ * Doctor-issued prescriptions default to status 'verified' with a 6-month expiry.
+ */
+export async function createPrescription(prescriptionData) {
+  const collection = getPrescriptionsCollection();
+  const id = prescriptionData.id || `pres_${crypto.randomUUID()}`;
+  const medicines = (prescriptionData.medicines || []).map(normalizeMedicineEntry);
+  const now = new Date();
+  const defaultExpiry = new Date(now);
+  defaultExpiry.setMonth(defaultExpiry.getMonth() + 6);
+
+  const prescription = {
+    _id: id,
+    id,
+    appointmentId: prescriptionData.appointmentId || null,
+    doctorId: prescriptionData.doctorId || null,
+    doctorName: prescriptionData.doctorName || null,
+    patientId: prescriptionData.patientId,
+    userId: prescriptionData.userId || null,
+    patientName: prescriptionData.patientName || null,
+    patientEmail: prescriptionData.patientEmail || null,
+    medicines,
+    medications: medicines, // Alias for frontend compatibility
+    diagnosis: prescriptionData.diagnosis || '',
+    notes: prescriptionData.notes || null,
+    source: prescriptionData.source || 'doctor', // 'doctor' | 'ocr_upload'
+    status: prescriptionData.status || 'verified', // 'verified' | 'pending_verification' | 'processing' | 'rejected' | 'failed' | 'expired'
+    expiresAt: prescriptionData.expiresAt || defaultExpiry.toISOString(),
+    createdAt: now.toISOString(),
+    updatedAt: now.toISOString(),
+  };
+
   await collection.insertOne(prescription);
   return prescription;
 }
 
-/**
- * Update prescription
- * @param {string} prescriptionId - Prescription ID
- * @param {Object} updateData - Data to update
- * @returns {Promise<Object|null>} Updated prescription or null
- */
-export async function updatePrescription(prescriptionId, updateData) {
+export async function updatePrescription(prescriptionId, updateData, ownerDoctorId = null) {
   const collection = getPrescriptionsCollection();
-  
-  // If medicines are being updated, ensure proper structure
-  if (updateData.medicines) {
-    updateData.medicines = updateData.medicines.map(med => ({
-      name: med.name,
-      dosage: med.dosage || '',
-      duration: med.duration || '',
-      instructions: med.instructions || '',
-      timing: {
-        morning: med.timing?.morning || false,
-        afternoon: med.timing?.afternoon || false,
-        night: med.timing?.night || false
-      },
-      frequency: med.frequency || ''
-    }));
+  const sanitized = { ...updateData };
+  delete sanitized._id;
+  delete sanitized.id;
+  delete sanitized.doctorId;
+  delete sanitized.patientId;
+
+  if (sanitized.medicines || sanitized.medications) {
+    const rawList = sanitized.medicines || sanitized.medications;
+    const normalized = rawList.map(normalizeMedicineEntry);
+    sanitized.medicines = normalized;
+    sanitized.medications = normalized;
   }
-  
-  const update = {
-    $set: {
-      ...updateData,
-      updatedAt: new Date().toISOString()
-    }
-  };
-  
-  const result = await collection.findOneAndUpdate(
-    { _id: prescriptionId },
-    update,
+
+  const query = { $or: [{ id: prescriptionId }, { _id: prescriptionId }] };
+  if (ownerDoctorId) {
+    query.doctorId = ownerDoctorId;
+  }
+
+  return await collection.findOneAndUpdate(
+    query,
+    {
+      $set: {
+        ...sanitized,
+        updatedAt: new Date().toISOString(),
+      },
+    },
     { returnDocument: 'after' }
   );
-  
-  return result;
 }
 
-/**
- * Delete prescription
- * @param {string} prescriptionId - Prescription ID
- * @returns {Promise<boolean>} Success status
- */
-export async function deletePrescription(prescriptionId) {
+export async function deletePrescription(prescriptionId, ownerDoctorId = null) {
   const collection = getPrescriptionsCollection();
-  const result = await collection.deleteOne({ _id: prescriptionId });
+  const query = { $or: [{ id: prescriptionId }, { _id: prescriptionId }] };
+  if (ownerDoctorId) {
+    query.doctorId = ownerDoctorId;
+  }
+  const result = await collection.deleteOne(query);
   return result.deletedCount > 0;
 }
 
-/**
- * Get prescription by ID
- * @param {string} prescriptionId - Prescription ID
- * @returns {Promise<Object|null>} Prescription or null
- */
 export async function getPrescriptionById(prescriptionId) {
-  const collection = getPrescriptionsCollection();
-  return await collection.findOne({ _id: prescriptionId });
+  if (!prescriptionId) return null;
+  return await getPrescriptionsCollection().findOne({
+    $or: [{ id: prescriptionId }, { _id: prescriptionId }],
+  });
 }
 
-/**
- * Get prescriptions by doctor ID
- * @param {string} doctorId - Doctor ID
- * @param {Object} filters - Additional filters
- * @returns {Promise<Array>} Array of prescriptions
- */
 export async function getPrescriptionsByDoctorId(doctorId, filters = {}) {
-  const collection = getPrescriptionsCollection();
-  const query = { doctorId, ...filters };
-  return await collection.find(query).sort({ createdAt: -1 }).toArray();
+  return await getPrescriptionsCollection()
+    .find({ doctorId, ...filters })
+    .sort({ createdAt: -1 })
+    .toArray();
 }
 
-/**
- * Get prescriptions by patient ID
- * @param {string} patientId - Patient ID
- * @returns {Promise<Array>} Array of prescriptions
- */
 export async function getPrescriptionsByPatientId(patientId) {
-  const collection = getPrescriptionsCollection();
-  return await collection.find({ patientId }).sort({ createdAt: -1 }).toArray();
+  return await getPrescriptionsCollection()
+    .find({ $or: [{ patientId }, { userId: patientId }] })
+    .sort({ createdAt: -1 })
+    .toArray();
 }
 
-/**
- * Get prescriptions by appointment ID
- * @param {string} appointmentId - Appointment ID
- * @returns {Promise<Array>} Array of prescriptions
- */
 export async function getPrescriptionsByAppointmentId(appointmentId) {
-  const collection = getPrescriptionsCollection();
-  return await collection.find({ appointmentId }).sort({ createdAt: -1 }).toArray();
+  return await getPrescriptionsCollection()
+    .find({ appointmentId })
+    .sort({ createdAt: -1 })
+    .toArray();
 }

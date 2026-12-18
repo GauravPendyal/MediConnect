@@ -10,9 +10,10 @@
 /.pnp
 .pnp.js
 
-# Build output
+# Build output & coverage
 /dist
 /build
+/coverage
 
 # Logs
 npm-debug.log*
@@ -41,6 +42,8 @@ Thumbs.db
 # Uploads and user-generated content
 /uploads/*
 !/uploads/.gitkeep
+/storage/uploads/*
+!/storage/uploads/.gitkeep
 
 # Temporary files
 *.tmp

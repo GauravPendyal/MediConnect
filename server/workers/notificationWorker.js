@@ -1,185 +1,140 @@
 /**
  * Notification Worker
- * Listens to RabbitMQ events and creates notifications/emails
+ * Listens to RabbitMQ events idempotently with bounded retries and DLQ support.
  */
 
-import amqp from 'amqplib';
 import { connectMongoDB, getDB } from '../config/mongodb.js';
+import { connectRabbitMQ, getChannel, closeRabbitMQ } from '../config/rabbitmq.js';
 import { createNotification } from '../models/notificationModel.js';
-import dotenv from 'dotenv';
+import { processRabbitMessage } from '../services/workerReliability.js';
 
-dotenv.config();
+let workerStarted = false;
 
-/**
- * Start Notification Worker
- */
-export async function startNotificationWorker() {
-    console.log('👷 Starting Notification Worker...');
+export async function handleNotificationEvent(key, data) {
+  const db = getDB();
 
-    // Ensure DB connection
-    await connectMongoDB();
+  if (key === 'appointment.booked') {
+    await createNotification({
+      userId: data.patientUserId || data.patientId,
+      userRole: 'patient',
+      type: 'appointment',
+      title: 'Appointment Confirmed',
+      message: `Your appointment has been confirmed for ${data.date} at ${data.time}.`,
+      relatedId: data.appointmentId,
+    });
+    return;
+  }
 
-    try {
-        const url = process.env.RABBITMQ_URL || 'amqp://localhost:5672';
-        const connection = await amqp.connect(url);
-        const channel = await connection.createChannel();
+  if (key === 'appointment.reminder') {
+    await createNotification({
+      userId: data.patientUserId || data.patientId,
+      userRole: 'patient',
+      type: 'reminder',
+      title: 'Upcoming Appointment',
+      message: 'Your appointment is coming up soon.',
+      relatedId: data.appointmentId,
+    });
+    return;
+  }
 
-        // Exchanges to listen to
-        const exchanges = ['user_events', 'doctor_events', 'appointment_events'];
+  if (key === 'order.created') {
+    await createNotification({
+      userId: data.userId,
+      userRole: 'patient',
+      type: 'order',
+      title: 'Order Placed Successfully',
+      message: `Your order #${data.orderId} has been received.`,
+      relatedId: data.orderId,
+    });
+    return;
+  }
 
-        // Create a queue for notifications
-        const q = await channel.assertQueue('notifications_queue', { durable: true });
+  if (key === 'payment.success') {
+    await createNotification({
+      userId: data.userId,
+      userRole: 'patient',
+      type: 'payment',
+      title: 'Payment Successful',
+      message: `Your payment of ₹${data.amount} has been processed successfully.`,
+      relatedId: data.orderId || data.transactionId,
+    });
+    return;
+  }
 
-        // Bind queue to exchanges
-        for (const ex of exchanges) {
-            await channel.assertExchange(ex, 'topic', { durable: true });
-            await channel.bindQueue(q.queue, ex, '#'); // Listen to all topics
-        }
-
-        console.log('✅ Notification Worker listening for events...');
-
-        channel.consume(q.queue, async (msg) => {
-            if (!msg) return;
-
-            try {
-                const content = JSON.parse(msg.content.toString());
-                const routingKey = msg.fields.routingKey;
-                const exchange = msg.fields.exchange;
-
-                console.log(`📨 Received event: ${exchange} -> ${routingKey}`);
-
-                // Handle specific events
-                await handleEvent(exchange, routingKey, content);
-
-                channel.ack(msg);
-            } catch (error) {
-                console.error('Error processing message:', error);
-                // channel.nack(msg); // Be careful with loops
-                channel.ack(msg); // Ack to prevent blocking, maybe log to dead letter queue
-            }
+  if (key === 'prescription.created') {
+    const prescription = await db.collection('prescriptions').findOne({ id: data.prescriptionId });
+    if (prescription) {
+      const patient = await db.collection('patients').findOne({ id: prescription.patientId });
+      if (patient?.userId) {
+        await createNotification({
+          userId: patient.userId,
+          userRole: 'patient',
+          type: 'prescription',
+          title: 'New Prescription',
+          message: `${prescription.doctorName || 'Your doctor'} has created a prescription for you.`,
+          relatedId: prescription.id,
         });
-
-    } catch (error) {
-        console.error('❌ Notification Worker failed to start:', error);
-        // Retry logic could go here
+      }
     }
+  }
 }
 
-/**
- * Handle different events
- */
-async function handleEvent(exchange, key, data) {
-    try {
-        const db = getDB();
+export async function startNotificationWorker() {
+  if (workerStarted) return;
 
-        // 1. Appointment Booked - Send confirmation notification
-        if (key === 'appointment.booked') {
-            await createNotification({
-                userId: data.patientUserId || data.patientId,
-                userRole: 'patient',
-                type: 'appointment',
-                title: 'Appointment Confirmed',
-                message: `Your appointment has been confirmed for ${data.date} at ${data.time}.`,
-                relatedId: data.appointmentId
-            });
-            console.log(`📧 Appointment confirmation notification created for patient ${data.patientId}`);
-        }
+  const mongoResult = await connectMongoDB();
+  if (!mongoResult.success) {
+    console.warn('⚠️ Notification Worker skipped: MongoDB unavailable');
+    return;
+  }
 
-        // 2. Appointment Reminders (30 minutes before)
-        if (key === 'appointment.reminder') {
-            await createNotification({
-                userId: data.patientId,
-                userRole: 'patient',
-                type: 'reminder',
-                title: 'Upcoming Appointment',
-                message: `Your appointment is in 30 minutes!`,
-                relatedId: data.appointmentId
-            });
-            console.log(`⏰ Reminder notification sent for appointment ${data.appointmentId}`);
-        }
-
-        // 3. Order Placed / Payment Success
-        if (key === 'order.created') {
-            await createNotification({
-                userId: data.userId,
-                userRole: 'patient',
-                type: 'order',
-                title: 'Order Placed Successfully',
-                message: `Your order #${data.orderId} has been confirmed. Payment: ${data.paymentStatus || 'Paid'}.`,
-                relatedId: data.orderId
-            });
-            console.log(`📧 Order notification: Order #${data.orderId} placed by user ${data.userId}`);
-        }
-
-        // 6. Payment Success
-        if (key === 'payment.success') {
-            await createNotification({
-                userId: data.userId,
-                userRole: 'patient',
-                type: 'payment',
-                title: 'Payment Successful',
-                message: `Your payment of ₹${data.amount} has been processed successfully. Transaction ID: ${data.transactionId}`,
-                relatedId: data.orderId || data.transactionId
-            });
-            console.log(`💳 Payment success notification sent to user ${data.userId}`);
-        }
-
-        // 4. Prescription Created
-        if (key === 'prescription.created') {
-            // Get patient ID from prescription
-            const prescriptionsCollection = db.collection('prescriptions');
-            const prescription = await prescriptionsCollection.findOne({ id: data.prescriptionId });
-            
-            if (prescription) {
-                // Get patient user ID
-                const patientsCollection = db.collection('patients');
-                const patient = await patientsCollection.findOne({ id: prescription.patientId });
-                
-                if (patient) {
-                    await createNotification({
-                        userId: patient.userId,
-                        userRole: 'patient',
-                        type: 'prescription',
-                        title: 'New Prescription',
-                        message: `Dr. ${prescription.doctorName} has created a prescription for you.`,
-                        relatedId: prescription.id
-                    });
-                    console.log(`💊 Prescription notification created for patient ${patient.userId}`);
-                }
-            }
-        }
-
-        // 5. Appointment Updated
-        if (key === 'appointment.updated') {
-            // Get appointment details
-            const appointmentsCollection = db.collection('appointments');
-            const appointment = await appointmentsCollection.findOne({ id: data.appointmentId });
-            
-            if (appointment) {
-                // Get patient user ID
-                const patientsCollection = db.collection('patients');
-                const patient = await patientsCollection.findOne({ id: appointment.patientId });
-                
-                if (patient && data.status) {
-                    await createNotification({
-                        userId: patient.userId,
-                        userRole: 'patient',
-                        type: 'appointment',
-                        title: 'Appointment Updated',
-                        message: `Your appointment status has been updated to ${data.status}.`,
-                        relatedId: appointment.id
-                    });
-                    console.log(`📅 Appointment update notification sent to patient ${patient.userId}`);
-                }
-            }
-        }
-
-    } catch (error) {
-        console.error('Error handling event logic:', error);
+  let channel = getChannel();
+  if (!channel) {
+    const rabbitResult = await connectRabbitMQ();
+    if (!rabbitResult.success) {
+      console.warn('⚠️ Notification Worker skipped: RabbitMQ unavailable');
+      return;
     }
+    channel = rabbitResult.channel;
+  }
+
+  try {
+    const exchanges = ['user_events', 'doctor_events', 'appointment_events'];
+    const queueName = 'notifications_queue';
+    await channel.assertQueue(queueName, { durable: true });
+    await channel.assertQueue(`${queueName}.dlq`, { durable: true });
+
+    for (const ex of exchanges) {
+      await channel.assertExchange(ex, 'topic', { durable: true });
+      await channel.bindQueue(queueName, ex, '#');
+    }
+
+    workerStarted = true;
+    console.log('✅ Notification Worker listening for events...');
+
+    channel.consume(queueName, async (msg) => {
+      await processRabbitMessage({
+        channel,
+        msg,
+        queueName,
+        consumerName: 'notification_worker',
+        maxRetries: 3,
+        handler: async (payload, rawMsg) => {
+          await handleNotificationEvent(rawMsg.fields.routingKey, payload);
+        },
+      });
+    });
+  } catch (error) {
+    workerStarted = false;
+    console.error('❌ Notification Worker failed to start:', error.message);
+  }
 }
 
-// Auto-start if run directly
-if (process.argv[1].endsWith('notificationWorker.js')) {
-    startNotificationWorker();
+export async function stopNotificationWorker() {
+  workerStarted = false;
+  await closeRabbitMQ().catch(() => {});
+}
+
+if (process.argv[1] && process.argv[1].endsWith('notificationWorker.js')) {
+  startNotificationWorker();
 }

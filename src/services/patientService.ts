@@ -5,7 +5,6 @@
 
 import api from '../../utils/api';
 
-// Types
 export interface Doctor {
   id: string;
   name: string;
@@ -13,6 +12,7 @@ export interface Doctor {
   experience: string;
   rating: number;
   consultationPrice: number;
+  location?: string;
   image: string;
   availability?: string[];
   about?: string;
@@ -20,7 +20,7 @@ export interface Doctor {
 
 export interface Appointment {
   id: string;
-  _id?: string; // MongoDB ID
+  _id?: string;
   doctorId: string;
   doctorName: string;
   patientId: string;
@@ -29,12 +29,10 @@ export interface Appointment {
   time: string;
   type: string;
   status: 'scheduled' | 'completed' | 'cancelled' | 'pending' | 'rescheduled' | 'confirmed';
-  // Payment fields
-  paymentStatus?: 'pending' | 'paid' | 'failed';
-  paymentMethod?: 'upi' | 'card' | 'netbanking';
+  paymentStatus?: 'pending' | 'paid' | 'failed' | 'refunded';
+  paymentMethod?: string;
   paymentId?: string;
   transactionTime?: string;
-  // Other fields
   location?: string;
   notes?: string;
   createdAt: string;
@@ -75,28 +73,11 @@ export interface Order {
   }>;
   totalAmount: number;
   status: string;
+  paymentStatus?: string;
+  paymentMethod?: string;
   createdAt: string;
 }
 
-export interface Patient {
-  id: string;
-  userId: string;
-  name: string;
-  email: string;
-  mobile?: string;
-  gender?: string;
-  age?: number;
-  address?: string;
-  bloodType?: string;
-  emergencyContact?: string;
-  dateOfBirth?: string;
-  medicalHistory: string[];
-  allergies: string[];
-  createdAt: string;
-  updatedAt: string;
-}
-
-// Add this after the Order interface
 export interface OrderWithTracking extends Order {
   trackingInfo?: {
     status: string;
@@ -107,12 +88,27 @@ export interface OrderWithTracking extends Order {
 }
 
 export interface PrescriptionOCRResult {
+  id: string;
+  status: string;
+  requiresHumanVerification: boolean;
+  ocrConfidence?: number | null;
   rawText: string;
+  extractedText: string;
   extractedMedicines: string[];
+  structuredMedicines?: Array<{
+    rawLine: string;
+    name: string;
+    strength?: string | null;
+    dosageForm?: string | null;
+    frequency?: string | null;
+    duration?: string | null;
+  }>;
   matches: Array<{
     extractedName: string;
+    rawLine?: string;
     matchedMedicines: Medicine[];
-  }>
+  }>;
+  recommendations?: any;
 }
 
 export interface MedicalRecord {
@@ -153,107 +149,90 @@ export interface TreatmentSummary {
   records: MedicalRecord[];
 }
 
-// API Functions
 export const patientAPI = {
-  /**
-   * Get doctors by category
-   */
   getDoctors: async (category?: string, search?: string): Promise<Doctor[]> => {
-    const params: any = {};
+    const params: Record<string, string> = {};
     if (category) params.category = category;
     if (search) params.search = search;
-    
     const response = await api.get('/patient/doctors', { params });
     return response.data.data;
   },
 
-  /**
-   * Book an appointment (REQUIRES PAYMENT)
-   */
+  getPublicDoctors: async (category?: string, search?: string): Promise<Doctor[]> => {
+    const params: Record<string, string> = {};
+    if (category) params.category = category;
+    if (search) params.search = search;
+    const response = await api.get('/patient/doctors/public', { params });
+    return response.data.data;
+  },
+
+  getDoctorSlots: async (
+    doctorId: string,
+    date: string
+  ): Promise<Array<{ time: string; available: boolean }>> => {
+    const tzOffset = new Date().getTimezoneOffset();
+    const response = await api.get(`/patient/doctors/${encodeURIComponent(doctorId)}/slots`, {
+      params: { date, timezoneOffsetMinutes: tzOffset },
+    });
+    return response.data.data || [];
+  },
+
   bookAppointment: async (data: {
     doctorId: string;
     date: string;
     time: string;
-    status?: string;
-    paymentStatus: string;
-    paymentMethod: string;
-    paymentId: string;
-    transactionTime?: string;
+    paymentRecordId: string;
+    paymentOrderId?: string;
     notes?: string;
+    type?: 'consultation' | 'follow-up' | 'emergency';
+    timezoneOffsetMinutes?: number;
   }): Promise<Appointment> => {
-    const response = await api.post('/patient/appointments', data);
+    const response = await api.post('/patient/appointments', {
+      ...data,
+      timezoneOffsetMinutes:
+        data.timezoneOffsetMinutes ?? new Date().getTimezoneOffset(),
+    });
     return response.data.data;
   },
 
-  /**
-   * Get patient's appointments
-   */
   getAppointments: async (): Promise<Appointment[]> => {
     const response = await api.get('/patient/appointments');
     return response.data.data;
   },
 
-  /**
-   * Get patient notifications
-   */
   getNotifications: async (options?: {
     unreadOnly?: boolean;
     limit?: number;
   }): Promise<{ notifications: Notification[]; unreadCount: number }> => {
-    const params: any = {};
+    const params: Record<string, string> = {};
     if (options?.unreadOnly) params.unreadOnly = 'true';
     if (options?.limit) params.limit = options.limit.toString();
-    
+
     const response = await api.get('/patient/notifications', { params });
     return {
       notifications: response.data.data,
-      unreadCount: response.data.unreadCount
+      unreadCount: response.data.unreadCount,
     };
   },
 
-  /**
-   * Mark notification as read
-   */
   markNotificationAsRead: async (notificationId: string): Promise<void> => {
-    await api.put(`/patient/notifications/${notificationId}/read`);
+    await api.put(`/patient/notifications/${encodeURIComponent(notificationId)}/read`);
   },
 
-  /**
-   * Mark all notifications as read
-   */
   markAllNotificationsAsRead: async (): Promise<void> => {
     await api.put('/patient/notifications/read-all');
   },
 
-  /**
-   * Get patient profile
-   */
   getProfile: async (): Promise<any> => {
     const response = await api.get('/patient/profile');
     return response.data.data;
   },
 
-  /**
-   * Update patient profile
-   */
-  updateProfile: async (data: {
-    name?: string;
-    mobile?: string;
-    address?: string;
-    gender?: string;
-    age?: number;
-    profilePhoto?: string;
-    bloodType?: string;
-    emergencyContact?: string;
-    dateOfBirth?: string;
-  }): Promise<any> => {
+  updateProfile: async (data: Record<string, any>): Promise<any> => {
     const response = await api.put('/patient/profile', data);
     return response.data.data;
   },
 
-  /**
-   * Get patient medical records
-   */
   getMedicalRecords: async (): Promise<{
     medicalRecords: MedicalRecord[];
     treatmentSummary: TreatmentSummary;
@@ -261,120 +240,122 @@ export const patientAPI = {
     const response = await api.get('/patient/medical-records');
     return response.data.data;
   },
-  
-  /**
-   * Reschedule an appointment
-   */
-  rescheduleAppointment: async (appointmentId: string, newDate: string, newTime: string): Promise<void> => {
-    const encodedId = encodeURIComponent(appointmentId);
-    await api.put(`/patient/appointments/${encodedId}/reschedule`, {
-      newDate: newDate,
-      newTime: newTime
+
+  rescheduleAppointment: async (
+    appointmentId: string,
+    newDate: string,
+    newTime: string
+  ): Promise<void> => {
+    await api.put(`/patient/appointments/${encodeURIComponent(appointmentId)}/reschedule`, {
+      newDate,
+      newTime,
+      timezoneOffsetMinutes: new Date().getTimezoneOffset(),
     });
   },
-  
-  /**
-   * Cancel an appointment
-   */
+
   cancelAppointment: async (appointmentId: string, reason?: string): Promise<void> => {
-    const encodedId = encodeURIComponent(appointmentId);
-    await api.put(`/patient/appointments/${encodedId}/cancel`, {
-      reason
+    await api.put(`/patient/appointments/${encodeURIComponent(appointmentId)}/cancel`, {
+      reason,
     });
-  }
+  },
+};
+
+export const storeAPI = {
+  getCart: async () => {
+    const response = await api.get('/store/cart');
+    return response.data.data;
+  },
+  setCartItemQuantity: async (medicineId: string, quantity: number) => {
+    const response = await api.post('/store/cart', { medicineId, quantity });
+    return response.data.data;
+  },
+  removeCartItem: async (medicineId: string) => {
+    const response = await api.delete(`/store/cart/${encodeURIComponent(medicineId)}`);
+    return response.data.data;
+  },
 };
 
 export const marketplaceAPI = {
-  /**
-   * Get medicines
-   */
   getMedicines: async (filters?: {
     category?: string;
     search?: string;
     limit?: number;
     page?: number;
   }): Promise<Medicine[]> => {
-    const params: any = {};
+    const params: Record<string, string> = {};
     if (filters?.category) params.category = filters.category;
     if (filters?.search) params.search = filters.search;
     if (filters?.limit) params.limit = filters.limit.toString();
     if (filters?.page) params.page = filters.page.toString();
-    
+
     const response = await api.get('/marketplace/medicines', { params });
     return response.data.data;
   },
 
-  /**
-   * Get medicine by ID
-   */
   getMedicine: async (id: string): Promise<Medicine> => {
-    const response = await api.get(`/marketplace/medicines/${id}`);
+    const response = await api.get(`/marketplace/medicines/${encodeURIComponent(id)}`);
     return response.data.data;
   },
 
-  /**
-   * Place order
-   */
-  placeOrder: async (data: {
-    items: Array<{ medicineId: string; quantity: number }>;
-    shippingAddress: string;
-    totalAmount: number;
-    paymentId?: string;
-  }): Promise<Order> => {
-    const response = await api.post('/marketplace/order', data);
+  checkoutOrder: async (
+    data: {
+      items: Array<{ medicineId: string; quantity: number }>;
+      shippingAddress: string;
+      paymentMethod: 'razorpay' | 'upi' | 'card' | 'cod' | 'mock';
+      paymentRecordId?: string;
+      prescriptionId?: string;
+    },
+    idempotencyKey?: string
+  ): Promise<Order> => {
+    const response = await api.post('/orders/checkout', data, {
+      headers: idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : undefined,
+    });
     return response.data.data;
   },
 
-  /**
-   * Get user orders
-   */
   getOrders: async (): Promise<Order[]> => {
-    const response = await api.get('/marketplace/orders');
+    const response = await api.get('/orders');
     return response.data.data;
   },
 
-  /**
-   * Cancel an order
-   */
   cancelOrder: async (orderId: string): Promise<Order> => {
-    const encodedId = encodeURIComponent(orderId);
-    const response = await api.put(`/marketplace/orders/${encodedId}/cancel`);
+    const response = await api.put(`/orders/${encodeURIComponent(orderId)}/cancel`);
     return response.data.data;
   },
 
-  /**
-   * Get order tracking information
-   */
+  deleteOrder: async (orderId: string): Promise<void> => {
+    await api.delete(`/orders/${encodeURIComponent(orderId)}`);
+  },
+
   trackOrder: async (orderId: string): Promise<OrderWithTracking> => {
-    const encodedId = encodeURIComponent(orderId);
-    const response = await api.get(`/marketplace/orders/${encodedId}/track`);
+    const response = await api.get(`/orders/${encodeURIComponent(orderId)}/track`);
     return response.data.data;
-  }
+  },
 };
 
 export const searchAPI = {
-  /**
-   * Upload and analyze prescription image
-   */
   uploadPrescription: async (image: string): Promise<PrescriptionOCRResult> => {
-    const response = await api.post('/search/upload-prescription', { image });
+    const response = await api.post('/search/upload-prescription', { image }, { timeout: 60000 });
     return response.data.data;
   },
 
-  /**
-   * Global search
-   */
-  globalSearch: async (query: string, options?: {
-    category?: string;
-    type?: 'medicine' | 'doctor';
-  }): Promise<{ medicines: Medicine[]; doctors: Doctor[] }> => {
-    const params: any = { q: query };
+  getPrescriptionStatus: async (prescriptionId: string): Promise<PrescriptionOCRResult> => {
+    const response = await api.get(`/search/prescription/${encodeURIComponent(prescriptionId)}`);
+    return response.data.data;
+  },
+
+  globalSearch: async (
+    query: string,
+    options?: {
+      category?: string;
+      type?: 'medicine' | 'doctor';
+    }
+  ): Promise<{ medicines: Medicine[]; doctors: Doctor[] }> => {
+    const params: Record<string, string> = { q: query };
     if (options?.category) params.category = options.category;
     if (options?.type) params.type = options.type;
-    
+
     const response = await api.get('/search/global', { params });
     return response.data.data;
-  }
+  },
 };
-
-
