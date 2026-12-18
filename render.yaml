@@ -1,0 +1,30 @@
+services:
+  - type: web
+    name: mediconnect-api
+    runtime: node
+    plan: free
+    region: oregon
+    branch: main
+    buildCommand: npm ci --omit=dev
+    startCommand: npm run server
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_EXPIRES_IN
+        value: 12h
+      - key: MONGODB_URI
+        sync: false
+      - key: MONGODB_DB_NAME
+        value: mediconnect
+      - key: ALLOWED_ORIGINS
+        value: https://mediconnect-amber-gamma.vercel.app,https://mediconnect-lime37.vercel.app,https://mediconnect-git-main-lime37.vercel.app
+      - key: CLIENT_URL
+        value: https://mediconnect-amber-gamma.vercel.app
+      - key: ENABLE_MOCK_PAYMENTS
+        value: "false"
+      - key: UPLOADS_DIR
+        value: storage/uploads

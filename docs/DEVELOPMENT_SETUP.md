@@ -55,20 +55,11 @@ node server/workers/ocrWorker.js
 
 ## Production Deployment (Split Frontend + Backend)
 
-### 1. Backend API (Persistent Node Host: Render / Railway / Fly.io / VPS)
-1. Set `NODE_ENV=production` and provide:
-   - `JWT_SECRET` (32+ random chars)
-   - `MONGODB_URI` (MongoDB Atlas replica set recommended)
-   - `MONGODB_DB_NAME=mediconnect`
-   - `ALLOWED_ORIGINS` (explicit comma-separated HTTPS origins including your Vercel frontend URL, e.g. `https://mediconnect.vercel.app`)
-   - `CLIENT_URL` (your Vercel frontend URL)
-   - `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`
-   - Ensure `ENABLE_MOCK_PAYMENTS` is **unset** or `false` (startup fails if `true` in production).
-2. Start the server (and optionally workers):
-
-```bash
-npm run server
-```
+### 1. Backend API (Render Free Web Service via `render.yaml` + MongoDB Atlas M0)
+1. Provision a free **M0 Cluster** in [MongoDB Atlas](https://www.mongodb.com/atlas), create a database user, allow network access (`0.0.0.0/0` for dynamic Render egress), and copy the `mongodb+srv://...` URI.
+2. In [Render](https://dashboard.render.com), choose **New → Blueprint**, select `GauravPendyal/MediConnect` (`render.yaml` is already preconfigured with `NODE_ENV=production`, auto-generated `JWT_SECRET`, `/health` check, and your Vercel origins).
+3. Paste your MongoDB Atlas URI for `MONGODB_URI` and deploy.
+4. Optionally add `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`, and SMTP credentials later in Render → **Environment**. Ensure `ENABLE_MOCK_PAYMENTS` remains `false`.
 
 ### 2. Frontend UI (Vercel)
 `vercel.json` is configured for the Vite static SPA build (`npm run build` → `dist`).
