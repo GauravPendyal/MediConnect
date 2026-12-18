@@ -53,17 +53,26 @@ npm run worker
 node server/workers/ocrWorker.js
 ```
 
-## Production Deployment
+## Production Deployment (Split Frontend + Backend)
 
+### 1. Backend API (Persistent Node Host: Render / Railway / Fly.io / VPS)
 1. Set `NODE_ENV=production` and provide:
    - `JWT_SECRET` (32+ random chars)
-   - `MONGODB_URI` (replica set recommended)
-   - `ALLOWED_ORIGINS` (explicit comma-separated HTTPS origins)
+   - `MONGODB_URI` (MongoDB Atlas replica set recommended)
+   - `MONGODB_DB_NAME=mediconnect`
+   - `ALLOWED_ORIGINS` (explicit comma-separated HTTPS origins including your Vercel frontend URL, e.g. `https://mediconnect.vercel.app`)
+   - `CLIENT_URL` (your Vercel frontend URL)
    - `RAZORPAY_KEY_ID`, `RAZORPAY_KEY_SECRET`, `RAZORPAY_WEBHOOK_SECRET`
    - Ensure `ENABLE_MOCK_PAYMENTS` is **unset** or `false` (startup fails if `true` in production).
-2. Build the frontend and start the server:
+2. Start the server (and optionally workers):
 
 ```bash
-npm run build
 npm run server
 ```
+
+### 2. Frontend UI (Vercel)
+`vercel.json` is configured for the Vite static SPA build (`npm run build` → `dist`).
+1. Import the GitHub repository into Vercel (Root Directory `.`, Framework Preset `Vite`).
+2. Set the Vercel Environment Variable:
+   - `VITE_API_URL=https://<your-backend-domain>/api`
+3. Deploy — then add the resulting `https://<your-app>.vercel.app` URL to `ALLOWED_ORIGINS` and `CLIENT_URL` on the backend host.
