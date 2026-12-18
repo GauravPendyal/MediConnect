@@ -4,6 +4,18 @@ MediConnect is a full-stack healthcare platform built with React, TypeScript, Ta
 
 ---
 
+## Live Deployment
+
+- **Frontend App (Vercel):** https://mediconnect-amber-gamma.vercel.app
+- **Backend API (Render):** https://mediconnect-api-48ry.onrender.com
+- **Health Check:** https://mediconnect-api-48ry.onrender.com/health
+- **Database:** MongoDB Atlas (M0)
+- **Repository:** https://github.com/GauravPendyal/MediConnect
+
+> **Note:** The backend runs on Render's free tier and spins down after 15 minutes of inactivity — the first API request after idle may take ~30–50 seconds to wake up.
+
+---
+
 ## Key Capabilities
 
 - **Role-Based Portals (`patient`, `doctor`, `admin`, `delivery`):**
